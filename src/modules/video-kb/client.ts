@@ -40,7 +40,7 @@ export interface KbApiError {
 	error: { code: string; message: string };
 }
 
-class KbApiHttpError extends Error {
+export class KbApiHttpError extends Error {
 	constructor(
 		public status: number,
 		public body: unknown,
@@ -49,10 +49,22 @@ class KbApiHttpError extends Error {
 	}
 }
 
+/** Thrown when the request to the `inst` API never gets an HTTP response at all (timeout, DNS, connection refused, etc). */
+export class KbApiNetworkError extends Error {
+	constructor(
+		message: string,
+		public readonly cause: unknown,
+	) {
+		super(message);
+	}
+}
+
 export interface KbClientOptions {
 	baseUrl: string;
 	token: string;
 	fetchImpl?: typeof fetch;
+	/** Per-request timeout in ms; defaults to `env.KB_TIMEOUT_MS` (itself `KB_TIMEOUT_MS` env var or 10000). */
+	timeoutMs?: number;
 }
 
 /** Thin typed client for the `inst` app's internal `/api/v1/*` (see `../../inst/docs/API.md`). */
@@ -60,22 +72,36 @@ export class KbClient {
 	private readonly baseUrl: string;
 	private readonly token: string;
 	private readonly fetchImpl: typeof fetch;
+	private readonly timeoutMs: number;
 
 	constructor(options: KbClientOptions) {
 		this.baseUrl = options.baseUrl.replace(/\/+$/, '');
 		this.token = options.token;
 		this.fetchImpl = options.fetchImpl ?? fetch;
+		this.timeoutMs = options.timeoutMs ?? env.KB_TIMEOUT_MS;
 	}
 
 	private async request<T>(path: string, init?: RequestInit): Promise<T> {
-		const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
-			...init,
-			headers: {
-				Authorization: `Bearer ${this.token}`,
-				...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-				...init?.headers,
-			},
-		});
+		let res: Response;
+		try {
+			res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+				...init,
+				signal: AbortSignal.timeout(this.timeoutMs),
+				headers: {
+					Authorization: `Bearer ${this.token}`,
+					...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+					...init?.headers,
+				},
+			});
+		} catch (err) {
+			// `AbortSignal.timeout` firing surfaces as a `DOMException` named
+			// `TimeoutError` (or `AbortError` on older runtimes); anything else
+			// here is a connection-level failure (refused, DNS, TLS). Neither
+			// carries an HTTP status, so neither is a `KbApiHttpError`.
+			const timedOut = err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError');
+			const message = timedOut ? `KB API request to ${path} timed out after ${this.timeoutMs}ms` : `KB API request to ${path} failed: ${err instanceof Error ? err.message : String(err)}`;
+			throw new KbApiNetworkError(message, err);
+		}
 		const body = await res.json().catch(() => undefined);
 		if (!res.ok) {
 			throw new KbApiHttpError(res.status, body);

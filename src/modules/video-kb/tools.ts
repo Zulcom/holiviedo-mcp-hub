@@ -1,6 +1,36 @@
 import * as z from 'zod/v4';
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import type { KbClient, KbItemDetail, KbItemSummary } from './client';
+import { KbApiHttpError, KbApiNetworkError } from './client';
+
+/**
+ * Maps a failed `KbClient` call to a short, status-specific message for the
+ * calling LLM -- never the raw response body (which could echo back internal
+ * details) and never the bearer token used to reach the `inst` API.
+ */
+function describeKbError(err: unknown): string {
+	if (err instanceof KbApiHttpError) {
+		switch (err.status) {
+			case 401:
+				return 'KB internal token rejected.';
+			case 404:
+				return 'Item not found.';
+			case 502:
+			case 503:
+				return 'KB backend unavailable.';
+			default:
+				return `KB API request failed with status ${err.status}.`;
+		}
+	}
+	if (err instanceof KbApiNetworkError) {
+		return 'KB backend unavailable.';
+	}
+	return 'Unexpected error while calling the knowledge base.';
+}
+
+function kbErrorResult(err: unknown): CallToolResult {
+	return { isError: true, content: [{ type: 'text', text: describeKbError(err) }] };
+}
 
 export function renderItemLine(item: KbItemSummary): string {
 	const bits = [item.title, `[${item.type}]`];
@@ -75,11 +105,15 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 			annotations: { readOnlyHint: true, title: 'Search knowledge base' },
 		},
 		async (args) => {
-			const result = await client.search({ q: args.query, ...args });
-			return {
-				content: [{ type: 'text', text: renderSearchText(result.items, result.total) }],
-				structuredContent: result,
-			};
+			try {
+				const result = await client.search({ q: args.query, ...args });
+				return {
+					content: [{ type: 'text', text: renderSearchText(result.items, result.total) }],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return kbErrorResult(err);
+			}
 		},
 	);
 
@@ -92,11 +126,15 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 			annotations: { readOnlyHint: true, title: 'Get item' },
 		},
 		async (args) => {
-			const item = await client.getItem(args.id, args.include_transcript);
-			return {
-				content: [{ type: 'text', text: `${item.title} [${item.type}] — ${item.source_url}` }],
-				structuredContent: item as unknown as Record<string, unknown>,
-			};
+			try {
+				const item = await client.getItem(args.id, args.include_transcript);
+				return {
+					content: [{ type: 'text', text: `${item.title} [${item.type}] — ${item.source_url}` }],
+					structuredContent: item as unknown as Record<string, unknown>,
+				};
+			} catch (err) {
+				return kbErrorResult(err);
+			}
 		},
 	);
 
@@ -109,11 +147,15 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 			annotations: { readOnlyHint: true, title: 'Recent items' },
 		},
 		async (args) => {
-			const result = await client.recent(args);
-			return {
-				content: [{ type: 'text', text: renderSearchText(result.items, result.items.length) }],
-				structuredContent: result,
-			};
+			try {
+				const result = await client.recent(args);
+				return {
+					content: [{ type: 'text', text: renderSearchText(result.items, result.items.length) }],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return kbErrorResult(err);
+			}
 		},
 	);
 
@@ -126,16 +168,20 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 			annotations: { readOnlyHint: false, destructiveHint: false, title: 'Add URL' },
 		},
 		async (args) => {
-			const result = await client.addUrl(args.url, args.note);
-			return {
-				content: [
-					{
-						type: 'text',
-						text: result.created ? `Queued new item ${result.id} (status: ${result.status}).` : `URL already known as item ${result.id} (status: ${result.status}).`,
-					},
-				],
-				structuredContent: result,
-			};
+			try {
+				const result = await client.addUrl(args.url, args.note);
+				return {
+					content: [
+						{
+							type: 'text',
+							text: result.created ? `Queued new item ${result.id} (status: ${result.status}).` : `URL already known as item ${result.id} (status: ${result.status}).`,
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return kbErrorResult(err);
+			}
 		},
 	);
 
@@ -148,11 +194,15 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 			annotations: { readOnlyHint: false, destructiveHint: false, title: 'Update item' },
 		},
 		async (args) => {
-			const result = await client.patchExtraction(args.id, args.patch);
-			return {
-				content: [{ type: 'text', text: `Saved version ${result.version} for item ${args.id}.` }],
-				structuredContent: result as unknown as Record<string, unknown>,
-			};
+			try {
+				const result = await client.patchExtraction(args.id, args.patch);
+				return {
+					content: [{ type: 'text', text: `Saved version ${result.version} for item ${args.id}.` }],
+					structuredContent: result as unknown as Record<string, unknown>,
+				};
+			} catch (err) {
+				return kbErrorResult(err);
+			}
 		},
 	);
 
@@ -165,13 +215,18 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 			annotations: { readOnlyHint: false, destructiveHint: false, title: 'Reanalyze item' },
 		},
 		async (args) => {
-			const result = await client.reanalyze(args.id);
-			return {
-				content: [{ type: 'text', text: result.queued ? `Reanalyze queued for ${args.id}.` : `Reanalyze was already queued for ${args.id}.` }],
-				structuredContent: result,
-			};
+			try {
+				const result = await client.reanalyze(args.id);
+				return {
+					content: [{ type: 'text', text: result.queued ? `Reanalyze queued for ${args.id}.` : `Reanalyze was already queued for ${args.id}.` }],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return kbErrorResult(err);
+			}
 		},
 	);
 }
 
 export type { KbItemDetail };
+export { describeKbError };

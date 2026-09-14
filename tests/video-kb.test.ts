@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { KbClient } from '../src/modules/video-kb/client';
-import { addUrlInputSchema, getInputSchema, recentInputSchema, renderItemLine, renderSearchText, reanalyzeInputSchema, searchInputSchema, updateInputSchema } from '../src/modules/video-kb/tools';
+import { KbApiHttpError, KbApiNetworkError, KbClient } from '../src/modules/video-kb/client';
+import { addUrlInputSchema, describeKbError, getInputSchema, recentInputSchema, renderItemLine, renderSearchText, reanalyzeInputSchema, searchInputSchema, updateInputSchema } from '../src/modules/video-kb/tools';
 
 describe('video-kb tool input schemas', () => {
 	test('searchInputSchema accepts a minimal query and documented filters', () => {
@@ -150,5 +150,76 @@ describe('KbClient (mocked fetch)', () => {
 		});
 
 		await expect(client.getItem('missing')).rejects.toThrow(/404/);
+	});
+
+	test('applies a per-request timeout and surfaces it as KbApiNetworkError, not KbApiHttpError', async () => {
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			timeoutMs: 20,
+			fetchImpl: (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+				const signal = init?.signal as AbortSignal | undefined;
+				return new Promise<Response>((_resolve, reject) => {
+					// `AbortSignal.timeout`'s own internal timer is intentionally
+					// unref'd (per spec) so it never keeps a process alive on its
+					// own -- real `fetch` implementations have their own ref'd
+					// I/O keeping the loop alive while it waits. This mock has no
+					// I/O at all, so without a ref'd keep-alive here the runtime
+					// can idle-exit-detect and the abort event never fires.
+					const keepAlive = setInterval(() => {}, 1000);
+					signal?.addEventListener('abort', () => {
+						clearInterval(keepAlive);
+						reject(new DOMException('The operation timed out.', 'TimeoutError'));
+					});
+				});
+			}) as typeof fetch,
+		});
+
+		const err = await client.health().catch((e) => e);
+		expect(err).toBeInstanceOf(KbApiNetworkError);
+		expect((err as Error).message).toContain('timed out');
+	});
+
+	test('wraps a connection-level failure (no HTTP response) as KbApiNetworkError', async () => {
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch(() => {
+				throw new TypeError('fetch failed');
+			}),
+		});
+
+		const err = await client.health().catch((e) => e);
+		expect(err).toBeInstanceOf(KbApiNetworkError);
+		expect(err).not.toBeInstanceOf(KbApiHttpError);
+	});
+});
+
+describe('describeKbError', () => {
+	test('maps 401 to a token-rejection message without echoing the body', () => {
+		expect(describeKbError(new KbApiHttpError(401, { secret: 'do-not-leak' }))).toBe('KB internal token rejected.');
+	});
+
+	test('maps 404 to "Item not found."', () => {
+		expect(describeKbError(new KbApiHttpError(404, { error: 'nope' }))).toBe('Item not found.');
+	});
+
+	test('maps 502/503 to "KB backend unavailable."', () => {
+		expect(describeKbError(new KbApiHttpError(502, {}))).toBe('KB backend unavailable.');
+		expect(describeKbError(new KbApiHttpError(503, {}))).toBe('KB backend unavailable.');
+	});
+
+	test('maps other statuses to a generic message that does not include the body', () => {
+		const message = describeKbError(new KbApiHttpError(500, { internal: 'stack trace or similar' }));
+		expect(message).toBe('KB API request failed with status 500.');
+		expect(message).not.toContain('stack trace');
+	});
+
+	test('maps network/timeout failures to "KB backend unavailable."', () => {
+		expect(describeKbError(new KbApiNetworkError('timed out', new Error('x')))).toBe('KB backend unavailable.');
+	});
+
+	test('maps unexpected errors to a generic message', () => {
+		expect(describeKbError(new Error('boom'))).toBe('Unexpected error while calling the knowledge base.');
 	});
 });

@@ -1,3 +1,4 @@
+import type { Database } from 'bun:sqlite';
 import { auth, db } from './auth';
 import { env } from './env';
 
@@ -7,23 +8,81 @@ interface SetupBody {
 	name?: string;
 }
 
-function countUsers(): number {
-	const row = db.query('select count(*) as c from user').get() as { c: number } | undefined;
+function countUsers(database: Database): number {
+	const row = database.query('select count(*) as c from user').get() as { c: number } | undefined;
 	return row?.c ?? 0;
+}
+
+db.exec("CREATE TABLE IF NOT EXISTS hub_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+
+/**
+ * Atomically claims the one-time "create the first user" slot.
+ *
+ * The naive `countUsers() > 0` check is a classic check-then-act race: two
+ * concurrent `POST /api/setup` requests can both observe zero users and both
+ * proceed to `signUpEmail`. This wraps the check and a unique marker insert
+ * (`hub_meta.setup_done`) in one `BEGIN IMMEDIATE` transaction, which grabs
+ * bun:sqlite's single write lock synchronously — the loser either blocks
+ * until the winner commits (then sees the marker and returns `false`), or
+ * gets `SQLITE_BUSY` if it can't acquire the lock, which we also treat as
+ * "lost the race". Returns `true` only for the single caller allowed to
+ * proceed to `signUpEmail`.
+ *
+ * Takes an explicit `database` (defaulting to the app's singleton `db`) so
+ * `tests/setup.test.ts` can exercise the exact concurrency logic against a
+ * throwaway `bun:sqlite` handle, without going through `./auth`'s
+ * process-wide `./env` singleton (see the comment on `verifyAccessToken` in
+ * `./verify-token.ts` for why that singleton can't be safely repointed from
+ * a test once another test file has imported it).
+ */
+export function claimSetupSlot(database: Database = db): boolean {
+	database.exec("CREATE TABLE IF NOT EXISTS hub_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+	try {
+		database.exec('BEGIN IMMEDIATE');
+	} catch {
+		return false;
+	}
+	try {
+		const claimed = database.query("SELECT 1 FROM hub_meta WHERE key = 'setup_done'").get();
+		if (claimed || countUsers(database) > 0) {
+			database.exec('COMMIT');
+			return false;
+		}
+		database.query("INSERT INTO hub_meta (key, value) VALUES ('setup_done', ?)").run(new Date().toISOString());
+		database.exec('COMMIT');
+		return true;
+	} catch (err) {
+		try {
+			database.exec('ROLLBACK');
+		} catch {
+			// nothing more we can do; the outer catch rethrows the original error
+		}
+		throw err;
+	}
+}
+
+/** Releases a claimed slot after `signUpEmail` failed, so a retry with a fixed body isn't locked out forever. */
+export function releaseSetupSlot(database: Database = db): void {
+	try {
+		database.query("DELETE FROM hub_meta WHERE key = 'setup_done'").run();
+	} catch {
+		// best-effort: worst case the operator has to clear the marker manually
+	}
 }
 
 /**
  * `POST /api/setup` — creates the first (and only) user. better-auth's
  * `emailAndPassword` has no built-in "disable sign-up" switch, so this route
- * is the only way in: it 403s once the `user` table is non-empty, and
- * nothing else in this app ever calls `signUpEmail`.
+ * is the only way in: it 403s once the setup slot is claimed (a user exists,
+ * or another request is/was mid-setup), and nothing else in this app ever
+ * calls `signUpEmail`.
  *
  * Body is optional -- falls back to `HUB_ADMIN_EMAIL`/`HUB_ADMIN_PASSWORD`
  * so the operator can bootstrap with `curl -X POST .../api/setup` and no
  * body once those env vars are set.
  */
 export async function handleSetup(request: Request): Promise<Response> {
-	if (countUsers() > 0) {
+	if (!claimSetupSlot()) {
 		return Response.json({ error: { code: 'already_initialized', message: 'A user already exists; setup is locked.' } }, { status: 403 });
 	}
 
@@ -41,6 +100,7 @@ export async function handleSetup(request: Request): Promise<Response> {
 	const name = body.name || email?.split('@')[0] || 'admin';
 
 	if (!email || !password) {
+		releaseSetupSlot();
 		return Response.json(
 			{
 				error: {
@@ -55,6 +115,7 @@ export async function handleSetup(request: Request): Promise<Response> {
 	try {
 		await auth.api.signUpEmail({ body: { name, email, password } });
 	} catch (err) {
+		releaseSetupSlot();
 		const message = err instanceof Error ? err.message : String(err);
 		return Response.json({ error: { code: 'signup_failed', message } }, { status: 400 });
 	}

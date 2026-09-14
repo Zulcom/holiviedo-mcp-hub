@@ -24,6 +24,7 @@ export const env = {
 	DATA_DIR: process.env.DATA_DIR ?? './data',
 	KB_URL: process.env.KB_URL ?? 'http://127.0.0.1:5199',
 	KB_INTERNAL_TOKEN: process.env.KB_INTERNAL_TOKEN ?? '',
+	KB_TIMEOUT_MS: Number(process.env.KB_TIMEOUT_MS) || 10_000,
 	HUB_ADMIN_EMAIL: process.env.HUB_ADMIN_EMAIL ?? '',
 	HUB_ADMIN_PASSWORD: process.env.HUB_ADMIN_PASSWORD ?? '',
 	BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET ?? 'dev-only-insecure-secret-change-me',

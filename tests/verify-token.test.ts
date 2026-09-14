@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/server';
 
 /**
  * Exercises `verifyAccessToken` against a locally generated EdDSA key pair
@@ -69,16 +70,43 @@ describe('verifyAccessToken', () => {
 
 	test('rejects a token with the wrong issuer', async () => {
 		const token = await sign({ issuer: 'http://evil.example/api/auth' });
-		await expect(verifyAccessToken(token)).rejects.toThrow();
+		const err = await verifyAccessToken(token).catch((e) => e);
+		expect(err).toBeInstanceOf(OAuthError);
+		expect((err as OAuthError).code).toBe(OAuthErrorCode.InvalidToken);
 	});
 
 	test('rejects a token with the wrong audience', async () => {
 		const token = await sign({ audience: 'http://127.0.0.1:9/other-resource' });
-		await expect(verifyAccessToken(token)).rejects.toThrow();
+		const err = await verifyAccessToken(token).catch((e) => e);
+		expect(err).toBeInstanceOf(OAuthError);
+		expect((err as OAuthError).code).toBe(OAuthErrorCode.InvalidToken);
 	});
 
 	test('rejects an expired token', async () => {
 		const token = await sign({ expiresIn: '-10s' });
-		await expect(verifyAccessToken(token)).rejects.toThrow();
+		const err = await verifyAccessToken(token).catch((e) => e);
+		expect(err).toBeInstanceOf(OAuthError);
+		expect((err as OAuthError).code).toBe(OAuthErrorCode.InvalidToken);
+	});
+
+	test('rejects a garbage string token as invalid_token, not a 500', async () => {
+		const err = await verifyAccessToken('not.a.jwt').catch((e) => e);
+		expect(err).toBeInstanceOf(OAuthError);
+		expect((err as OAuthError).code).toBe(OAuthErrorCode.InvalidToken);
+	});
+
+	test('rejects a token signed by an unknown key as invalid_token', async () => {
+		const { privateKey: otherKey } = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+		const token = await new SignJWT({ scope: 'openid', client_id: 'test-client-id' })
+			.setProtectedHeader({ alg: 'EdDSA', kid: 'unknown-key' })
+			.setSubject('test-user-id')
+			.setIssuer(`${baseUrl}/api/auth`)
+			.setAudience(`${baseUrl}/mcp`)
+			.setIssuedAt()
+			.setExpirationTime('1h')
+			.sign(otherKey);
+		const err = await verifyAccessToken(token).catch((e) => e);
+		expect(err).toBeInstanceOf(OAuthError);
+		expect((err as OAuthError).code).toBe(OAuthErrorCode.InvalidToken);
 	});
 });
