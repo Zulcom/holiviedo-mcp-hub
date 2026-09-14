@@ -1,0 +1,14 @@
+services:
+  mcp-hub:
+    build:
+      context: ..
+      dockerfile: mcp-hub/Dockerfile
+    image: mcp-hub
+    container_name: mcp-hub
+    restart: unless-stopped
+    ports:
+      - '8787:8787'
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/mcp-hub/data

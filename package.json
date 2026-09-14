@@ -1,0 +1,30 @@
+{
+  "name": "mcp-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --bun run --watch src/server.ts",
+    "start": "bun run auth:migrate && bun --bun run src/server.ts",
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test",
+    "auth:generate": "bun --bun ./node_modules/.bin/better-auth generate --config src/auth.ts -y",
+    "auth:migrate": "bun --bun ./node_modules/.bin/better-auth migrate --config src/auth.ts -y"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "^1.7.4",
+    "@better-auth/mcp": "^1.7.4",
+    "@inst/schema": "file:../inst/packages/schema",
+    "@modelcontextprotocol/hono": "^2.0.0",
+    "@modelcontextprotocol/server": "^2.0.0",
+    "better-auth": "^1.7.4",
+    "hono": "^4.13.0",
+    "jose": "^6.2.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@better-auth/cli": "^1.4.21",
+    "@types/bun": "latest",
+    "typescript": "^5.7.0"
+  }
+}

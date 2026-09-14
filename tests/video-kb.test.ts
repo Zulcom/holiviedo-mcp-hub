@@ -1,0 +1,154 @@
+import { describe, expect, test } from 'bun:test';
+import { KbClient } from '../src/modules/video-kb/client';
+import { addUrlInputSchema, getInputSchema, recentInputSchema, renderItemLine, renderSearchText, reanalyzeInputSchema, searchInputSchema, updateInputSchema } from '../src/modules/video-kb/tools';
+
+describe('video-kb tool input schemas', () => {
+	test('searchInputSchema accepts a minimal query and documented filters', () => {
+		const result = searchInputSchema.safeParse({ query: 'chicken', type: 'recipe', max_time_min: 30, limit: 10 });
+		expect(result.success).toBe(true);
+	});
+
+	test('searchInputSchema rejects an empty query', () => {
+		expect(searchInputSchema.safeParse({ query: '' }).success).toBe(false);
+	});
+
+	test('searchInputSchema rejects an unknown type', () => {
+		expect(searchInputSchema.safeParse({ query: 'x', type: 'not-a-type' }).success).toBe(false);
+	});
+
+	test('searchInputSchema rejects limit out of range', () => {
+		expect(searchInputSchema.safeParse({ query: 'x', limit: 0 }).success).toBe(false);
+		expect(searchInputSchema.safeParse({ query: 'x', limit: 101 }).success).toBe(false);
+	});
+
+	test('getInputSchema requires id', () => {
+		expect(getInputSchema.safeParse({}).success).toBe(false);
+		expect(getInputSchema.safeParse({ id: 'abc' }).success).toBe(true);
+	});
+
+	test('recentInputSchema is fully optional', () => {
+		expect(recentInputSchema.safeParse({}).success).toBe(true);
+	});
+
+	test('addUrlInputSchema requires url', () => {
+		expect(addUrlInputSchema.safeParse({ note: 'hi' }).success).toBe(false);
+		expect(addUrlInputSchema.safeParse({ url: 'https://instagram.com/reel/x' }).success).toBe(true);
+	});
+
+	test('updateInputSchema requires id and patch', () => {
+		expect(updateInputSchema.safeParse({ id: 'x' }).success).toBe(false);
+		expect(updateInputSchema.safeParse({ id: 'x', patch: { tags: ['a'] } }).success).toBe(true);
+	});
+
+	test('reanalyzeInputSchema requires id', () => {
+		expect(reanalyzeInputSchema.safeParse({}).success).toBe(false);
+	});
+});
+
+describe('render helpers', () => {
+	test('renderSearchText always surfaces source_url for citation', () => {
+		const text = renderSearchText(
+			[
+				{
+					id: 'abc123',
+					type: 'recipe',
+					title: 'Roast Duck',
+					summary: '',
+					tags: ['duck', 'roast'],
+					lang: 'en',
+					author: null,
+					source_url: 'https://www.instagram.com/reel/xyz/',
+					created_at: 1,
+					poster_url: null,
+					recipe: { total_time_min: 45, servings: 4, cuisine: null, ingredient_names: [] },
+				},
+			],
+			1,
+		);
+		expect(text).toContain('https://www.instagram.com/reel/xyz/');
+		expect(text).toContain('45 min');
+		expect(text).toContain('#duck');
+		expect(text).toContain('(id: abc123)');
+	});
+
+	test('renderSearchText reports zero results plainly', () => {
+		expect(renderSearchText([], 0)).toBe('No matching items found in the knowledge base.');
+	});
+
+	test('renderItemLine includes title, type and source_url', () => {
+		const line = renderItemLine({
+			id: 'a',
+			type: 'travel',
+			title: 'Lisbon tips',
+			summary: '',
+			tags: [],
+			lang: 'en',
+			author: null,
+			source_url: 'https://tiktok.com/@x/video/1',
+			created_at: 1,
+			poster_url: null,
+		});
+		expect(line).toContain('Lisbon tips');
+		expect(line).toContain('[travel]');
+		expect(line).toContain('https://tiktok.com/@x/video/1');
+	});
+});
+
+describe('KbClient (mocked fetch)', () => {
+	function mockFetch(handler: (input: string, init?: RequestInit) => Response) {
+		return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => handler(String(input), init)) as unknown as typeof fetch;
+	}
+
+	test('search() sends filters as query params and the bearer token', async () => {
+		let capturedUrl = '';
+		let capturedAuth: string | null = null;
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 'secret-token',
+			fetchImpl: mockFetch((url, init) => {
+				capturedUrl = url;
+				capturedAuth = new Headers(init?.headers).get('authorization');
+				return Response.json({ items: [], total: 0 });
+			}),
+		});
+
+		const result = await client.search({ q: 'duck', type: 'recipe', tags: ['a', 'b'], max_time_min: 20, limit: 5 });
+
+		expect(capturedAuth as string | null).toBe('Bearer secret-token');
+		expect(capturedUrl).toContain('/api/v1/items/search?');
+		expect(capturedUrl).toContain('q=duck');
+		expect(capturedUrl).toContain('type=recipe');
+		expect(capturedUrl).toContain('tags=a%2Cb');
+		expect(capturedUrl).toContain('max_time_min=20');
+		expect(result).toEqual({ items: [], total: 0 });
+	});
+
+	test('addUrl() POSTs JSON with Content-Type', async () => {
+		let capturedBody: unknown;
+		let capturedContentType: string | null = null;
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch((_url, init) => {
+				capturedBody = JSON.parse(String(init?.body));
+				capturedContentType = new Headers(init?.headers).get('content-type');
+				return Response.json({ id: 'new-id', created: true, status: 'new' });
+			}),
+		});
+
+		const result = await client.addUrl('https://instagram.com/reel/abc', 'note here');
+		expect(capturedContentType as string | null).toBe('application/json');
+		expect(capturedBody).toEqual({ url: 'https://instagram.com/reel/abc', note: 'note here' });
+		expect(result.created).toBe(true);
+	});
+
+	test('throws on a non-ok response, carrying the body', async () => {
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch(() => Response.json({ error: { code: 'not_found', message: 'nope' } }, { status: 404 })),
+		});
+
+		await expect(client.getItem('missing')).rejects.toThrow(/404/);
+	});
+});
