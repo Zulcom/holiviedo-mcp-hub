@@ -1,0 +1,131 @@
+import { describe, expect, test } from 'bun:test';
+import { McpServer } from '@modelcontextprotocol/server';
+import type { Extraction } from '@inst/schema';
+import { registerVideoKbTools, TOOL_NAMES } from '../src/modules/video-kb/tools';
+import type { KbClient, KbItemDetail, KbItemSummary } from '../src/modules/video-kb/client';
+
+// Every tool in `tools.ts` sets an `outputSchema`; the SDK requires every
+// successful result's `structuredContent` to validate against it. This test
+// mocks every `KbClient` method and, for each registered tool, asserts the
+// handler's `structuredContent` actually parses against the schema the tool
+// advertised at registration -- catching drift between `client.ts`'s runtime
+// return shapes and the zod schemas in `tools.ts` that describe them.
+//
+// `McpServer.registerTool`'s returned `RegisteredTool` isn't exposed by
+// `registerVideoKbTools` (it only calls `server.registerTool` for its side
+// effect), so this reaches into `McpServer`'s `_registeredTools` map --
+// `private` in the SDK's `.d.ts` but a plain (TS-only-private, ES-public)
+// object property at runtime, same trick `modules.test.ts` avoids needing by
+// using the public `toolInputSchemaJson`; there's no public equivalent for
+// "get the registered handler+outputSchema by name" today.
+function getRegisteredTool(server: McpServer, name: string) {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	const tool = (server as any)._registeredTools[name];
+	if (!tool) throw new Error(`tool ${name} was not registered`);
+	return tool as {
+		outputSchema?: { parse: (value: unknown) => unknown };
+		handler: (args: unknown, ctx: unknown) => Promise<{ isError?: boolean; structuredContent?: unknown }>;
+	};
+}
+
+const RECIPE_EXTRACTION: Extraction = {
+	type: 'recipe',
+	title: 'Garlic Chicken',
+	summary: 'Quick weeknight chicken.',
+	lang: 'en',
+	is_ad: false,
+	tags: ['chicken', 'dinner'],
+	ingredients: [{ qty: 2, unit: 'pcs', name: 'chicken breast', note: null }],
+	steps: [{ text: 'Cook it', t_start: null }],
+	total_time_min: 25,
+	servings: 4,
+	cuisine: 'italian',
+	diet: [],
+};
+
+const SAMPLE_SUMMARY: KbItemSummary = {
+	id: 'item1',
+	type: 'recipe',
+	title: 'Garlic Chicken',
+	summary: 'Quick weeknight chicken.',
+	tags: ['chicken', 'dinner'],
+	lang: 'en',
+	author: 'chef',
+	source_url: 'https://www.instagram.com/reel/abc/',
+	created_at: 1_700_000_000_000,
+	poster_url: '/api/items/item1/poster',
+	recipe: { total_time_min: 25, servings: 4, cuisine: 'italian', ingredient_names: ['chicken breast'] },
+	cook_count: 2,
+	last_cooked_at: 1_700_100_000_000,
+};
+
+const SAMPLE_DETAIL: KbItemDetail = {
+	id: 'item1',
+	platform: 'instagram',
+	source_url: 'https://www.instagram.com/reel/abc/',
+	author: 'chef',
+	caption: 'Garlic chicken recipe',
+	status: 'analyzed',
+	type: 'recipe',
+	lang: 'en',
+	duration: 42,
+	created_at: 1_700_000_000_000,
+	updated_at: 1_700_000_100_000,
+	poster_url: '/api/items/item1/poster',
+	video_url: '/api/items/item1/video',
+	extraction: RECIPE_EXTRACTION,
+	cook_count: 2,
+	last_cooked_at: 1_700_100_000_000,
+	frames: [{ t_ms: 1000, is_primary: true }],
+	versions: [{ id: 'v1', version: 1, edited_by: 'llm', is_current: true, created_at: 1_700_000_000_000 }],
+};
+
+function buildMockClient(): KbClient {
+	return {
+		search: async () => ({ items: [SAMPLE_SUMMARY], total: 1 }),
+		getItem: async () => SAMPLE_DETAIL,
+		recent: async () => ({ items: [SAMPLE_SUMMARY] }),
+		addUrl: async () => ({ id: 'item1', created: true, status: 'new' }),
+		addManual: async () => ({ id: 'item1', status: 'analyzed', url: '/items/item1' }),
+		patchExtraction: async () => ({ extraction: RECIPE_EXTRACTION, version: 2 }),
+		reanalyze: async () => ({ queued: true }),
+		logCook: async () => ({ id: 'log1', cooked_at: 1_700_200_000_000, notes: 'more garlic', rating: 5, created_at: 1_700_200_000_000 }),
+		health: async () => ({ ok: true, db: true, meili: true, items: 1 }),
+	} as unknown as KbClient;
+}
+
+const TOOL_ARGS: Record<(typeof TOOL_NAMES)[number], Record<string, unknown>> = {
+	kb_search: { query: 'chicken' },
+	kb_get: { id: 'item1' },
+	kb_list_recent: {},
+	kb_add_url: { url: 'https://www.instagram.com/reel/abc/' },
+	kb_add_recipe: { extraction: RECIPE_EXTRACTION },
+	kb_update: { id: 'item1', patch: { tags: ['a'] } },
+	kb_reanalyze: { id: 'item1' },
+	kb_log_cook: { id: 'item1', rating: 5, notes: 'more garlic' },
+};
+
+describe('every video-kb tool result validates against its own outputSchema', () => {
+	const server = new McpServer({ name: 'test', version: '0.0.0' });
+	registerVideoKbTools(server, buildMockClient());
+
+	for (const name of TOOL_NAMES) {
+		test(`${name} structuredContent parses with its outputSchema`, async () => {
+			const tool = getRegisteredTool(server, name);
+			expect(tool.outputSchema).toBeDefined();
+
+			const result = await tool.handler(TOOL_ARGS[name], {});
+			expect(result.isError).not.toBe(true);
+			expect(result.structuredContent).toBeDefined();
+
+			expect(() => tool.outputSchema!.parse(result.structuredContent)).not.toThrow();
+		});
+	}
+
+	test('kb_add_recipe rejects when both extraction and text are given (isError, no structuredContent)', async () => {
+		const tool = getRegisteredTool(server, 'kb_add_recipe');
+		const result = await tool.handler({ extraction: RECIPE_EXTRACTION, text: 'also text' }, {});
+		expect(result.isError).toBe(true);
+		expect(result.structuredContent).toBeUndefined();
+	});
+});

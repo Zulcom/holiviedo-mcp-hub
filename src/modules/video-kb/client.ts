@@ -4,13 +4,16 @@ import { env } from '../../env';
 /** Summary shape shared by `/items/search` and `/items/recent`, per `../../inst/docs/API.md`. */
 export interface KbItemSummary {
 	id: string;
-	type: string;
+	/** `null` before `analyze` has run (see `apps/kb`'s `ItemSummary`). */
+	type: string | null;
 	title: string;
 	summary: string;
 	tags: string[];
-	lang: string;
+	/** `null` before `analyze` has run. */
+	lang: string | null;
 	author: string | null;
-	source_url: string;
+	/** `null` for `platform:'manual'` items (no video, saved via `kb_add_recipe`/the web UI's "Текстом" form). */
+	source_url: string | null;
 	created_at: number;
 	poster_url: string | null;
 	recipe?: {
@@ -20,6 +23,10 @@ export interface KbItemSummary {
 		ingredient_names: string[];
 	};
 	score?: number;
+	/** How many times `kb_log_cook`/the web UI's "Приготовил(а)" form logged this item. Always present, 0 if never. */
+	cook_count: number;
+	/** `cooked_at` of the most recent cook log entry, or `null` if never cooked. */
+	last_cooked_at: number | null;
 }
 
 export interface KbSearchResult {
@@ -27,13 +34,48 @@ export interface KbSearchResult {
 	total: number;
 }
 
-export interface KbItemDetail extends KbItemSummary {
+/**
+ * Shape of `GET /api/v1/items/:id` (see `../../../inst/docs/API.md`) --
+ * deliberately does NOT extend `KbItemSummary`: that endpoint has no
+ * top-level `title`/`summary`/`tags`/`created_at` (those only exist inside
+ * `extraction`, if any) and uses different field names throughout
+ * (`platform`, `status`, `duration`, `updated_at`, `video_url`, ...).
+ * Reusing `KbItemSummary` here was the bug behind `kb_get`'s
+ * `"undefined [recipe] — null"` output (see `tools.ts`'s `describeItemDetail`).
+ */
+export interface KbItemDetail {
+	id: string;
+	platform: string;
+	source_url: string | null;
+	author: string | null;
+	caption: string | null;
+	status: string;
+	type: string | null;
+	lang: string | null;
+	duration: number | null;
+	created_at: number;
+	updated_at: number;
+	poster_url: string;
+	video_url: string;
 	extraction: Extraction | null;
-	version?: number;
-	transcript?: { start: number; end: number; text: string }[];
-	ocr_text?: string | null;
-	frames?: { t: number; is_primary: boolean }[];
-	history?: { version: number; edited_by: string; created_at: number }[];
+	cook_count: number;
+	last_cooked_at: number | null;
+	transcript?: {
+		provider: string;
+		lang: string | null;
+		segments: { start: number; end: number; text: string }[];
+		ocr_text: string | null;
+	} | null;
+	frames: { t_ms: number; is_primary: boolean }[];
+	versions: { id: string; version: number; edited_by: string; is_current: boolean; created_at: number }[];
+}
+
+export interface KbCookLogEntry {
+	id: string;
+	cooked_at: number;
+	notes: string | null;
+	rating: number | null;
+	created_at: number;
 }
 
 export interface KbApiError {
@@ -117,6 +159,7 @@ export class KbClient {
 		ingredients_exclude?: string[];
 		max_time_min?: number;
 		lang?: string;
+		cooked?: boolean;
 		limit?: number;
 		offset?: number;
 		semantic_ratio?: number;
@@ -129,6 +172,7 @@ export class KbClient {
 		if (params.ingredients_exclude?.length) query.set('ingredients_exclude', params.ingredients_exclude.join(','));
 		if (params.max_time_min !== undefined) query.set('max_time_min', String(params.max_time_min));
 		if (params.lang) query.set('lang', params.lang);
+		if (params.cooked !== undefined) query.set('cooked', String(params.cooked));
 		if (params.limit !== undefined) query.set('limit', String(params.limit));
 		if (params.offset !== undefined) query.set('offset', String(params.offset));
 		if (params.semantic_ratio !== undefined) query.set('semantic_ratio', String(params.semantic_ratio));
@@ -177,6 +221,13 @@ export class KbClient {
 
 	reanalyze(id: string): Promise<{ queued: boolean }> {
 		return this.request(`/api/v1/items/${encodeURIComponent(id)}/reanalyze`, { method: 'POST' });
+	}
+
+	logCook(id: string, params: { cooked_at?: number; notes?: string; rating?: number }): Promise<KbCookLogEntry> {
+		return this.request(`/api/v1/items/${encodeURIComponent(id)}/cook`, {
+			method: 'POST',
+			body: JSON.stringify(params),
+		});
 	}
 
 	health(): Promise<{ ok: boolean; db: boolean; meili: boolean; items: number }> {

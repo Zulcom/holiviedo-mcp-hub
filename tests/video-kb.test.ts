@@ -1,6 +1,18 @@
 import { describe, expect, test } from 'bun:test';
 import { KbApiHttpError, KbApiNetworkError, KbClient } from '../src/modules/video-kb/client';
-import { addRecipeInputSchema, addUrlInputSchema, describeKbError, getInputSchema, recentInputSchema, renderItemLine, renderSearchText, reanalyzeInputSchema, searchInputSchema, updateInputSchema } from '../src/modules/video-kb/tools';
+import {
+	addRecipeInputSchema,
+	addUrlInputSchema,
+	describeKbError,
+	getInputSchema,
+	logCookInputSchema,
+	recentInputSchema,
+	renderItemLine,
+	renderSearchText,
+	reanalyzeInputSchema,
+	searchInputSchema,
+	updateInputSchema,
+} from '../src/modules/video-kb/tools';
 
 describe('video-kb tool input schemas', () => {
 	test('searchInputSchema accepts a minimal query and documented filters', () => {
@@ -42,6 +54,13 @@ describe('video-kb tool input schemas', () => {
 
 	test('reanalyzeInputSchema requires id', () => {
 		expect(reanalyzeInputSchema.safeParse({}).success).toBe(false);
+	});
+
+	test('logCookInputSchema requires id, rejects an out-of-range rating', () => {
+		expect(logCookInputSchema.safeParse({}).success).toBe(false);
+		expect(logCookInputSchema.safeParse({ id: 'x' }).success).toBe(true);
+		expect(logCookInputSchema.safeParse({ id: 'x', rating: 6 }).success).toBe(false);
+		expect(logCookInputSchema.safeParse({ id: 'x', rating: 5, notes: 'more garlic' }).success).toBe(true);
 	});
 
 	test('addRecipeInputSchema accepts a structured extraction', () => {
@@ -89,6 +108,8 @@ describe('render helpers', () => {
 					created_at: 1,
 					poster_url: null,
 					recipe: { total_time_min: 45, servings: 4, cuisine: null, ingredient_names: [] },
+					cook_count: 0,
+					last_cooked_at: null,
 				},
 			],
 			1,
@@ -115,6 +136,8 @@ describe('render helpers', () => {
 			source_url: 'https://tiktok.com/@x/video/1',
 			created_at: 1,
 			poster_url: null,
+			cook_count: 0,
+			last_cooked_at: null,
 		});
 		expect(line).toContain('Lisbon tips');
 		expect(line).toContain('[travel]');
@@ -149,6 +172,20 @@ describe('KbClient (mocked fetch)', () => {
 		expect(capturedUrl).toContain('tags=a%2Cb');
 		expect(capturedUrl).toContain('max_time_min=20');
 		expect(result).toEqual({ items: [], total: 0 });
+	});
+
+	test('search() forwards the cooked flag', async () => {
+		let capturedUrl = '';
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch((url) => {
+				capturedUrl = url;
+				return Response.json({ items: [], total: 0 });
+			}),
+		});
+		await client.search({ q: 'x', cooked: true });
+		expect(capturedUrl).toContain('cooked=true');
 	});
 
 	test('addUrl() POSTs JSON with Content-Type', async () => {
