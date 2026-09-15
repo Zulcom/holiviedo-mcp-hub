@@ -25,6 +25,12 @@ export const env = {
 	KB_URL: process.env.KB_URL ?? 'http://127.0.0.1:5199',
 	KB_INTERNAL_TOKEN: process.env.KB_INTERNAL_TOKEN ?? '',
 	KB_TIMEOUT_MS: Number(process.env.KB_TIMEOUT_MS) || 10_000,
+	// Publicly reachable URL of the `inst` web UI (tailnet `tailscale serve`
+	// domain in prod), used only to build a clickable link in tool results
+	// (e.g. `kb_add_recipe`'s "Saved: <title> -> <url>"). `KB_URL` itself is
+	// the internal API base, not necessarily browser-reachable. Leave unset to
+	// fall back to returning just the item id.
+	KB_PUBLIC_URL: process.env.KB_PUBLIC_URL ? process.env.KB_PUBLIC_URL.replace(/\/+$/, '') : '',
 	HUB_ADMIN_EMAIL: process.env.HUB_ADMIN_EMAIL ?? '',
 	HUB_ADMIN_PASSWORD: process.env.HUB_ADMIN_PASSWORD ?? '',
 	BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET ?? 'dev-only-insecure-secret-change-me',

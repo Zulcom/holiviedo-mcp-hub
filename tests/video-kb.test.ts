@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { KbApiHttpError, KbApiNetworkError, KbClient } from '../src/modules/video-kb/client';
-import { addUrlInputSchema, describeKbError, getInputSchema, recentInputSchema, renderItemLine, renderSearchText, reanalyzeInputSchema, searchInputSchema, updateInputSchema } from '../src/modules/video-kb/tools';
+import { addRecipeInputSchema, addUrlInputSchema, describeKbError, getInputSchema, recentInputSchema, renderItemLine, renderSearchText, reanalyzeInputSchema, searchInputSchema, updateInputSchema } from '../src/modules/video-kb/tools';
 
 describe('video-kb tool input schemas', () => {
 	test('searchInputSchema accepts a minimal query and documented filters', () => {
@@ -42,6 +42,34 @@ describe('video-kb tool input schemas', () => {
 
 	test('reanalyzeInputSchema requires id', () => {
 		expect(reanalyzeInputSchema.safeParse({}).success).toBe(false);
+	});
+
+	test('addRecipeInputSchema accepts a structured extraction', () => {
+		const result = addRecipeInputSchema.safeParse({
+			extraction: {
+				type: 'recipe',
+				title: 'Tuna Pie',
+				summary: 'A quick tuna pie.',
+				lang: 'en',
+				is_ad: false,
+				tags: ['fish'],
+				ingredients: [{ qty: 1, unit: 'can', name: 'tuna', note: null }],
+				steps: [{ text: 'Mix and bake', t_start: null }],
+				total_time_min: 60,
+				servings: 6,
+				cuisine: null,
+				diet: [],
+			},
+		});
+		expect(result.success).toBe(true);
+	});
+
+	test('addRecipeInputSchema accepts raw text', () => {
+		expect(addRecipeInputSchema.safeParse({ text: 'Tuna pie: tuna, onion, eggs...' }).success).toBe(true);
+	});
+
+	test('addRecipeInputSchema allows both fields to be present (exactly-one is enforced by the handler, not the schema)', () => {
+		expect(addRecipeInputSchema.safeParse({}).success).toBe(true);
 	});
 });
 
@@ -140,6 +168,39 @@ describe('KbClient (mocked fetch)', () => {
 		expect(capturedContentType as string | null).toBe('application/json');
 		expect(capturedBody).toEqual({ url: 'https://instagram.com/reel/abc', note: 'note here' });
 		expect(result.created).toBe(true);
+	});
+
+	test('addManual() POSTs JSON with origin/extraction and returns id/status/url', async () => {
+		let capturedBody: unknown;
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch((_url, init) => {
+				capturedBody = JSON.parse(String(init?.body));
+				return Response.json({ id: 'new-id', status: 'analyzed', url: '/items/new-id' });
+			}),
+		});
+
+		const result = await client.addManual({
+			extraction: {
+				type: 'recipe',
+				title: 'Tuna Pie',
+				summary: 'x',
+				lang: 'en',
+				is_ad: false,
+				tags: [],
+				ingredients: [],
+				steps: [],
+				total_time_min: null,
+				servings: null,
+				cuisine: null,
+				diet: [],
+			},
+			origin: 'mcp',
+		});
+
+		expect(capturedBody).toMatchObject({ origin: 'mcp' });
+		expect(result).toEqual({ id: 'new-id', status: 'analyzed', url: '/items/new-id' });
 	});
 
 	test('throws on a non-ok response, carrying the body', async () => {

@@ -16,7 +16,7 @@
 #   docker build -f mcp-hub/Dockerfile -t mcp-hub \
 #     --build-context inst-schema=../inst/packages/schema mcp-hub
 
-FROM oven/bun:1 AS base
+FROM oven/bun:1.3 AS base
 WORKDIR /app/mcp-hub
 
 # ---- deps: install once, cached across source-only changes ----
@@ -33,6 +33,16 @@ RUN apt-get update \
 COPY package.json bun.lock ./
 COPY --from=inst-schema . /app/inst/packages/schema
 RUN bun install --frozen-lockfile
+# `@inst/schema` lives outside this project root (`../inst/packages/schema`,
+# via the `inst-schema` build context above), so `bun install`'s own
+# node_modules hoisting for its `zod` dependency produces a relative symlink
+# (`../../../node_modules/.bun/zod@.../node_modules/zod`) that assumes
+# `/app/inst/node_modules/.bun/...` -- but the actual bun cache lives under
+# this project's `/app/mcp-hub/node_modules/.bun/...` instead, so the symlink
+# is broken (`ENOENT` at runtime, the first time something actually
+# value-imports -- not just type-imports -- `@inst/schema`, which itself
+# `import`s `zod`). Re-point it at the real location explicitly.
+RUN ln -sfn /app/mcp-hub/node_modules/zod /app/inst/packages/schema/node_modules/zod
 
 # ---- runtime ----
 FROM base AS runtime

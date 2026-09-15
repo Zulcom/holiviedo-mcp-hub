@@ -154,6 +154,20 @@ export class KbClient {
 		});
 	}
 
+	addManual(params: {
+		extraction?: Extraction;
+		text?: string;
+		title?: string;
+		note?: string;
+		origin: 'mcp' | 'web';
+		client?: string;
+	}): Promise<{ id: string; status: string; url: string }> {
+		return this.request('/api/v1/items/manual', {
+			method: 'POST',
+			body: JSON.stringify(params),
+		});
+	}
+
 	patchExtraction(id: string, patch: Record<string, unknown>): Promise<{ extraction: Extraction; version: number }> {
 		return this.request(`/api/v1/items/${encodeURIComponent(id)}/extraction`, {
 			method: 'PATCH',

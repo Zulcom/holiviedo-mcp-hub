@@ -1,5 +1,7 @@
 import * as z from 'zod/v4';
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import { Extraction } from '@inst/schema';
+import { env } from '../../env';
 import type { KbClient, KbItemDetail, KbItemSummary } from './client';
 import { KbApiHttpError, KbApiNetworkError } from './client';
 
@@ -91,7 +93,25 @@ export const reanalyzeInputSchema = z.object({
 	id: z.string(),
 });
 
-export const TOOL_NAMES = ['kb_search', 'kb_get', 'kb_list_recent', 'kb_add_url', 'kb_update', 'kb_reanalyze'] as const;
+export const addRecipeInputSchema = z.object({
+	extraction: Extraction.optional().describe(
+		'The full structured recipe/travel/purchase/other entry, in the same shape kb_get returns. Prefer this whenever you already have the recipe/place/product fully written out in the conversation (e.g. you just wrote the recipe for the user and they asked you to save it) -- fill every field you can from context, do not ask the user to repeat anything.',
+	),
+	text: z.string().min(1).optional().describe(
+		'Raw unstructured text to be parsed into a recipe/travel/purchase/other entry by the knowledge base itself. Only use this when you do NOT already have a structured extraction (e.g. saving a raw note verbatim) -- otherwise prefer `extraction`.',
+	),
+	note: z.string().optional().describe('Optional free-text note to attach (e.g. why you are saving it).'),
+});
+
+export const TOOL_NAMES = [
+	'kb_search',
+	'kb_get',
+	'kb_list_recent',
+	'kb_add_url',
+	'kb_add_recipe',
+	'kb_update',
+	'kb_reanalyze',
+] as const;
 
 export function registerVideoKbTools(server: McpServer, client: KbClient): void {
 	server.registerTool(
@@ -178,6 +198,43 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 						},
 					],
 					structuredContent: result,
+				};
+			} catch (err) {
+				return kbErrorResult(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		'kb_add_recipe',
+		{
+			title: 'Save a recipe/travel/purchase entry with no video',
+			description:
+				'Save a recipe (or travel tip / purchase / other note) that already exists in this conversation to the knowledge base — no video involved. ' +
+				'When the user asks to save/remember something you just wrote or discussed (e.g. "сохрани этот рецепт", "save this recipe"), call this immediately with the content taken from the conversation instead of asking the user to repeat it. ' +
+				'Prefer `extraction` (fully structured) whenever you already have the complete recipe/place/product written out; use `text` only for raw, not-yet-structured input. After saving, `kb_search`/`kb_get` will find the new item.',
+			inputSchema: addRecipeInputSchema,
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, title: 'Save item (no video)' },
+		},
+		async (args) => {
+			if ((args.extraction != null) === (args.text != null)) {
+				return {
+					isError: true,
+					content: [{ type: 'text', text: 'Provide exactly one of `extraction` or `text`.' }],
+				};
+			}
+			try {
+				const result = await client.addManual({
+					extraction: args.extraction,
+					text: args.text,
+					note: args.note,
+					origin: 'mcp',
+				});
+				const fullUrl = env.KB_PUBLIC_URL ? `${env.KB_PUBLIC_URL}${result.url}` : undefined;
+				const title = args.extraction?.title ?? (args.text ? args.text.slice(0, 60) : 'item');
+				return {
+					content: [{ type: 'text', text: `Saved: ${title} → ${fullUrl ?? result.id}` }],
+					structuredContent: { id: result.id, status: result.status, ...(fullUrl ? { url: fullUrl } : {}) },
 				};
 			} catch (err) {
 				return kbErrorResult(err);
