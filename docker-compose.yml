@@ -1,8 +1,10 @@
 services:
   mcp-hub:
     build:
-      context: ..
-      dockerfile: mcp-hub/Dockerfile
+      context: .
+      dockerfile: Dockerfile
+      additional_contexts:
+        inst-schema: ../inst/packages/schema
     image: mcp-hub
     container_name: mcp-hub
     restart: unless-stopped
