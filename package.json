@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --bun run --watch src/server.ts",
-    "start": "bun run auth:migrate && bun --bun run src/server.ts",
+    "start": "(bun run auth:migrate || (echo '[mcp-hub] FATAL: auth:migrate failed, aborting startup' >&2; exit 1)) && bun --bun run src/server.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test",
     "auth:generate": "bun --bun ./node_modules/.bin/better-auth generate --config src/auth.ts -y",

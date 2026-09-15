@@ -39,7 +39,10 @@ app.post('/api/setup', (c) => handleSetup(c.req.raw));
 app.get('/login', () => renderLoginPage());
 app.get('/consent', () => renderConsentPage());
 
-app.get('/health', (c) => c.json({ ok: true }));
+const APP_VERSION = process.env.APP_VERSION ?? 'dev';
+const BUILD_DATE = process.env.BUILD_DATE ?? 'unknown';
+
+app.get('/health', (c) => c.json({ ok: true, version: APP_VERSION, buildDate: BUILD_DATE }));
 
 const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(new URL(MCP_RESOURCE_URL));
 
@@ -64,7 +67,9 @@ app.all('/mcp', async (c) => {
 	});
 });
 
-console.log(`mcp-hub listening on http://${env.HOST}:${env.PORT} (BASE_URL=${env.BASE_URL})`);
+console.log(
+	`mcp-hub listening on http://${env.HOST}:${env.PORT} (BASE_URL=${env.BASE_URL}) version=${APP_VERSION} build_date=${BUILD_DATE}`
+);
 
 export default {
 	port: env.PORT,

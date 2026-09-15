@@ -46,6 +46,13 @@ RUN ln -sfn /app/mcp-hub/node_modules/zod /app/inst/packages/schema/node_modules
 
 # ---- runtime ----
 FROM base AS runtime
+# Build metadata, set via `docker build --build-arg GIT_SHA=... --build-arg
+# BUILD_DATE=...` (see inst's deploy/casaos/build-images.sh / release.sh).
+# Surfaced in `GET /health`'s `version` field and logged once at boot.
+ARG GIT_SHA=unknown
+ARG BUILD_DATE=unknown
+ENV APP_VERSION=$GIT_SHA
+ENV BUILD_DATE=$BUILD_DATE
 COPY --from=deps /app/inst/packages/schema /app/inst/packages/schema
 COPY --from=deps /app/mcp-hub/node_modules ./node_modules
 COPY . ./
