@@ -17,7 +17,7 @@ export function renderLoginPage(): Response {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Personal Hub — Login</title>
+<title>Holiviedo — Login</title>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 360px; margin: 10vh auto; padding: 0 1rem; color: #1a1a1a; }
   h1 { font-size: 1.25rem; }
@@ -28,7 +28,7 @@ export function renderLoginPage(): Response {
 </style>
 </head>
 <body>
-  <h1>Вход в Personal Hub</h1>
+  <h1>Вход в Holiviedo</h1>
   <form id="login-form">
     <label>Email<input type="email" name="email" autocomplete="username" required /></label>
     <label>Пароль<input type="password" name="password" autocomplete="current-password" required /></label>

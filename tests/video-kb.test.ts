@@ -11,6 +11,7 @@ import {
 	renderSearchText,
 	reanalyzeInputSchema,
 	searchInputSchema,
+	searchKnowledgeInputSchema,
 	updateInputSchema,
 } from '../src/modules/video-kb/tools';
 
@@ -92,6 +93,47 @@ describe('video-kb tool input schemas', () => {
 	});
 });
 
+describe('space param', () => {
+	test('searchInputSchema accepts each documented space and rejects an unknown one', () => {
+		expect(searchInputSchema.safeParse({ query: 'x', space: 'recipes' }).success).toBe(true);
+		expect(searchInputSchema.safeParse({ query: 'x', space: 'travel' }).success).toBe(true);
+		expect(searchInputSchema.safeParse({ query: 'x', space: 'kb' }).success).toBe(true);
+		expect(searchInputSchema.safeParse({ query: 'x', space: 'purchases' }).success).toBe(false);
+	});
+
+	test('searchInputSchema leaves space optional (defaulting happens in the tool handler)', () => {
+		expect(searchInputSchema.safeParse({ query: 'x' }).success).toBe(true);
+	});
+
+	test('recentInputSchema accepts a space filter', () => {
+		expect(recentInputSchema.safeParse({ space: 'travel' }).success).toBe(true);
+		expect(recentInputSchema.safeParse({ space: 'not-a-space' }).success).toBe(false);
+	});
+
+	test('addUrlInputSchema accepts a space filter', () => {
+		expect(addUrlInputSchema.safeParse({ url: 'https://instagram.com/reel/x', space: 'kb' }).success).toBe(true);
+		expect(addUrlInputSchema.safeParse({ url: 'https://instagram.com/reel/x', space: 'nope' }).success).toBe(false);
+	});
+
+	test('addRecipeInputSchema accepts a space filter', () => {
+		expect(addRecipeInputSchema.safeParse({ text: 'note', space: 'travel' }).success).toBe(true);
+		expect(addRecipeInputSchema.safeParse({ text: 'note', space: 'nope' }).success).toBe(false);
+	});
+
+	test('searchKnowledgeInputSchema requires a query and accepts include_all_spaces', () => {
+		expect(searchKnowledgeInputSchema.safeParse({}).success).toBe(false);
+		expect(searchKnowledgeInputSchema.safeParse({ query: 'stain remover' }).success).toBe(true);
+		expect(searchKnowledgeInputSchema.safeParse({ query: 'stain remover', include_all_spaces: true }).success).toBe(true);
+		expect(searchKnowledgeInputSchema.safeParse({ query: 'x', include_all_spaces: 'yes' }).success).toBe(false);
+	});
+
+	test('searchKnowledgeInputSchema has no space enum param -- it is always restricted to kb via include_all_spaces', () => {
+		// `space` isn't part of this tool's input at all (unlike kb_search) -- passing it is simply ignored by zod's default (non-strict) object parsing.
+		const result = searchKnowledgeInputSchema.safeParse({ query: 'x' });
+		expect(result.success && !('space' in result.data)).toBe(true);
+	});
+});
+
 describe('render helpers', () => {
 	test('renderSearchText always surfaces source_url for citation', () => {
 		const text = renderSearchText(
@@ -99,6 +141,7 @@ describe('render helpers', () => {
 				{
 					id: 'abc123',
 					type: 'recipe',
+					space: 'recipes',
 					title: 'Roast Duck',
 					summary: '',
 					tags: ['duck', 'roast'],
@@ -128,6 +171,7 @@ describe('render helpers', () => {
 		const line = renderItemLine({
 			id: 'a',
 			type: 'travel',
+			space: 'travel',
 			title: 'Lisbon tips',
 			summary: '',
 			tags: [],
@@ -172,6 +216,77 @@ describe('KbClient (mocked fetch)', () => {
 		expect(capturedUrl).toContain('tags=a%2Cb');
 		expect(capturedUrl).toContain('max_time_min=20');
 		expect(result).toEqual({ items: [], total: 0 });
+	});
+
+	test('search() forwards the space filter as a query param', async () => {
+		let capturedUrl = '';
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch((url) => {
+				capturedUrl = url;
+				return Response.json({ items: [], total: 0 });
+			}),
+		});
+		await client.search({ q: 'x', space: 'travel' });
+		expect(capturedUrl).toContain('space=travel');
+	});
+
+	test('search() omits the space param when not given', async () => {
+		let capturedUrl = '';
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch((url) => {
+				capturedUrl = url;
+				return Response.json({ items: [], total: 0 });
+			}),
+		});
+		await client.search({ q: 'x' });
+		expect(capturedUrl).not.toContain('space=');
+	});
+
+	test('recent() forwards the space filter as a query param', async () => {
+		let capturedUrl = '';
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch((url) => {
+				capturedUrl = url;
+				return Response.json({ items: [] });
+			}),
+		});
+		await client.recent({ space: 'kb' });
+		expect(capturedUrl).toContain('space=kb');
+	});
+
+	test('addUrl() sends the space in the JSON body and returns it', async () => {
+		let capturedBody: unknown;
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch((_url, init) => {
+				capturedBody = JSON.parse(String(init?.body));
+				return Response.json({ id: 'new-id', created: true, status: 'new', space: 'travel' });
+			}),
+		});
+		const result = await client.addUrl('https://instagram.com/reel/abc', undefined, 'travel');
+		expect(capturedBody).toMatchObject({ space: 'travel' });
+		expect(result.space).toBe('travel');
+	});
+
+	test('addManual() sends the space in the JSON body', async () => {
+		let capturedBody: unknown;
+		const client = new KbClient({
+			baseUrl: 'http://kb.internal:3000',
+			token: 't',
+			fetchImpl: mockFetch((_url, init) => {
+				capturedBody = JSON.parse(String(init?.body));
+				return Response.json({ id: 'new-id', status: 'analyzed', url: '/items/new-id' });
+			}),
+		});
+		await client.addManual({ text: 'a raw note', origin: 'mcp', space: 'kb' });
+		expect(capturedBody).toMatchObject({ space: 'kb' });
 	});
 
 	test('search() forwards the cooked flag', async () => {

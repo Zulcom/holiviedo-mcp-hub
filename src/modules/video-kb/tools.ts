@@ -2,8 +2,30 @@ import * as z from 'zod/v4';
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { Extraction } from '@inst/schema';
 import { env } from '../../env';
-import type { KbClient, KbCookLogEntry, KbItemDetail, KbItemSummary } from './client';
+import type { ItemSpace, KbClient, KbCookLogEntry, KbItemDetail, KbItemSummary } from './client';
 import { KbApiHttpError, KbApiNetworkError } from './client';
+
+/**
+ * The three routing buckets every item belongs to (`ItemSpace` in
+ * `client.ts`). `recipes`/`travel` are domain-specific; `kb` is the
+ * catch-all general knowledge base (see `kb_search_knowledge`).
+ */
+export const SPACES = ['recipes', 'travel', 'kb'] as const satisfies readonly ItemSpace[];
+const spaceSchema = z.enum(SPACES);
+
+/**
+ * Default space used by `kb_add_recipe` when `space` is omitted. `kb_search`/
+ * `kb_list_recent` deliberately have NO default (omitting `space` searches/
+ * lists every space -- defaulting to `recipes` there would silently hide
+ * travel/kb results whenever the model forgets to pass `space`).
+ * `kb_add_url` defaults to `'kb'` instead (see its own constant below) since
+ * misfiling a save is cheaper to fix than a search that appears to find
+ * nothing.
+ */
+const DEFAULT_SPACE: ItemSpace = 'recipes';
+
+/** Default space used by `kb_add_url` when `space` is omitted. */
+const DEFAULT_ADD_URL_SPACE: ItemSpace = 'kb';
 
 /**
  * Maps a failed `KbClient` call to a short, status-specific message for the
@@ -127,6 +149,7 @@ const recipeRecapOutputSchema = z.object({
 export const itemSummaryOutputSchema = z.object({
 	id: z.string(),
 	type: z.string().nullable(),
+	space: spaceSchema,
 	title: z.string(),
 	summary: z.string(),
 	tags: z.array(z.string()),
@@ -196,11 +219,13 @@ export const addUrlOutputSchema = z.object({
 	id: z.string(),
 	created: z.boolean(),
 	status: z.string(),
+	space: spaceSchema,
 });
 
 export const addRecipeOutputSchema = z.object({
 	id: z.string(),
 	status: z.string(),
+	space: spaceSchema,
 	url: z.string().optional(),
 });
 
@@ -228,6 +253,11 @@ export const logCookOutputSchema = z.object({
 
 export const searchInputSchema = z.object({
 	query: z.string().min(1).describe('Free-text search query, in any of ru/en/es (no automatic translation — Meilisearch hybrid handles cross-lingual matching).'),
+	space: spaceSchema
+		.optional()
+		.describe(
+			'Restrict to one space: "recipes" (cooking) or "travel" (places/trips). Omit to search both recipes and travel (all spaces). For general facts/tips/products that are not a recipe or a travel place, use kb_search_knowledge (space=kb) instead.',
+		),
 	type: z.enum(['recipe', 'travel', 'purchase', 'other']).optional().describe('Restrict to one item type.'),
 	tags: z.array(z.string()).optional().describe('Filter to items having all of these tags.'),
 	ingredients_include: z.array(z.string()).optional().describe('Recipe-only: require these ingredient names.'),
@@ -245,12 +275,18 @@ export const getInputSchema = z.object({
 });
 
 export const recentInputSchema = z.object({
+	space: spaceSchema.optional().describe('Restrict to one space: "recipes", "travel", or "kb" (general notes). Omit to browse every space.'),
 	type: z.enum(['recipe', 'travel', 'purchase', 'other']).optional(),
 	limit: z.number().int().min(1).max(200).optional().describe('Default 30.'),
 });
 
 export const addUrlInputSchema = z.object({
 	url: z.string().describe('An Instagram Reel or TikTok URL to add to the knowledge base.'),
+	space: spaceSchema
+		.optional()
+		.describe(
+			'Which space to file this under: "recipes" or "travel" if it obviously is one, otherwise "kb". Defaults to "kb" when omitted -- pick "recipes"/"travel" explicitly whenever the content is clearly a recipe or a travel place.',
+		),
 	note: z.string().optional().describe('Optional free-text note to attach (e.g. why you are saving it).'),
 });
 
@@ -274,7 +310,17 @@ export const addRecipeInputSchema = z.object({
 	text: z.string().min(1).optional().describe(
 		'Raw unstructured text to be parsed into a recipe/travel/purchase/other entry by the knowledge base itself. Only use this when you do NOT already have a structured extraction (e.g. saving a raw note verbatim) -- otherwise prefer `extraction`.',
 	),
+	space: spaceSchema.optional().describe('Which space to file this under: "recipes", "travel", or "kb" (everything else -- facts, tips, products). Defaults to "recipes".'),
 	note: z.string().optional().describe('Optional free-text note to attach (e.g. why you are saving it).'),
+});
+
+export const searchKnowledgeInputSchema = z.object({
+	query: z.string().min(1).describe('Free-text search query, in any of ru/en/es.'),
+	tags: z.array(z.string()).optional().describe('Filter to items having all of these tags.'),
+	lang: z.enum(['ru', 'en', 'es', 'other']).optional().describe('Restrict to items in this original language.'),
+	limit: z.number().int().min(1).max(100).optional().describe('Max results (default 24).'),
+	semantic_ratio: z.number().min(0).max(1).optional().describe('Weight of the semantic/embedding leg of hybrid search vs. BM25 (0=BM25 only, 1=semantic only); only effective if a Meili embedder is configured.'),
+	include_all_spaces: z.boolean().optional().describe('Also search the recipes/travel spaces instead of restricting to kb. Rarely needed -- use kb_search for recipes/travel questions instead.'),
 });
 
 export const logCookInputSchema = z.object({
@@ -286,6 +332,7 @@ export const logCookInputSchema = z.object({
 
 export const TOOL_NAMES = [
 	'kb_search',
+	'kb_search_knowledge',
 	'kb_get',
 	'kb_list_recent',
 	'kb_add_url',
@@ -299,9 +346,9 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 	server.registerTool(
 		'kb_search',
 		{
-			title: 'Search the video knowledge base',
+			title: 'Search recipes or travel places',
 			description:
-				'Search saved Instagram/TikTok items (recipes, travel tips, purchases) by free-text query and filters. Use this before answering questions like "what should I cook" or "where should I go" so answers are grounded in the saved items, and always cite source_url when referencing a result.',
+				'Search saved Instagram/TikTok items across the "recipes" and "travel" spaces by free-text query and filters (pass `space` to restrict to just one). Use this before answering questions like "what should I cook" or "where should I go" so answers are grounded in the saved items, and always cite source_url when referencing a result. For anything that is not a recipe or a travel place (general facts, tips, products, notes), use kb_search_knowledge instead.',
 			inputSchema: searchInputSchema,
 			outputSchema: searchOutputSchema,
 			annotations: { readOnlyHint: true, title: 'Search knowledge base' },
@@ -309,6 +356,38 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 		async (args) => {
 			try {
 				const result = await client.search({ q: args.query, ...args });
+				const items = result.items.map(enrichSummary);
+				return {
+					content: [{ type: 'text', text: renderSearchText(result.items, result.total) }],
+					structuredContent: { items, total: result.total },
+				};
+			} catch (err) {
+				return kbErrorResult(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		'kb_search_knowledge',
+		{
+			title: 'Search the general knowledge base',
+			description:
+				'Search the general knowledge base: tips, facts, products and anything saved that\'s not a recipe or a travel place. Restricted to space="kb" by default; pass include_all_spaces:true to also search recipes/travel (rarely needed -- prefer kb_search for those).',
+			inputSchema: searchKnowledgeInputSchema,
+			outputSchema: searchOutputSchema,
+			annotations: { readOnlyHint: true, title: 'Search general knowledge base' },
+		},
+		async (args) => {
+			try {
+				const space: ItemSpace | undefined = args.include_all_spaces ? undefined : 'kb';
+				const result = await client.search({
+					q: args.query,
+					tags: args.tags,
+					lang: args.lang,
+					limit: args.limit,
+					semantic_ratio: args.semantic_ratio,
+					space,
+				});
 				const items = result.items.map(enrichSummary);
 				return {
 					content: [{ type: 'text', text: renderSearchText(result.items, result.total) }],
@@ -347,7 +426,7 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 		'kb_list_recent',
 		{
 			title: 'List recently added items',
-			description: 'List the most recently added knowledge base items, newest first. Use to browse what was saved lately.',
+			description: 'List the most recently added knowledge base items, newest first, across every space unless `space` restricts it to one ("recipes", "travel", or "kb"). Use to browse what was saved lately.',
 			inputSchema: recentInputSchema,
 			outputSchema: recentOutputSchema,
 			annotations: { readOnlyHint: true, title: 'Recent items' },
@@ -370,14 +449,16 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 		'kb_add_url',
 		{
 			title: 'Add a URL to the knowledge base',
-			description: 'Queue an Instagram Reel or TikTok URL for download and analysis. Dedupes by canonical URL/shortcode — safe to call again on the same link.',
+			description:
+				'Queue an Instagram Reel or TikTok URL for download and analysis, filed under one space. Pick space:"recipes" or space:"travel" whenever it is obviously a recipe or a travel place; otherwise omit it (defaults to "kb"). Dedupes by canonical URL/shortcode — safe to call again on the same link (re-adding with a different `space` moves it, last writer wins).',
 			inputSchema: addUrlInputSchema,
 			outputSchema: addUrlOutputSchema,
 			annotations: { readOnlyHint: false, destructiveHint: false, title: 'Add URL' },
 		},
 		async (args) => {
 			try {
-				const result = await client.addUrl(args.url, args.note);
+				const space = args.space ?? DEFAULT_ADD_URL_SPACE;
+				const result = await client.addUrl(args.url, args.note, space);
 				return {
 					content: [
 						{
@@ -398,9 +479,9 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 		{
 			title: 'Save a recipe/travel/purchase entry with no video',
 			description:
-				'Save a recipe (or travel tip / purchase / other note) that already exists in this conversation to the knowledge base — no video involved. ' +
+				'Save a recipe (or travel place / general note) that already exists in this conversation to the knowledge base — no video involved. Filed under one space (defaults to "recipes"; pass space:"travel" or space:"kb" for places/general notes). ' +
 				'When the user asks to save/remember something you just wrote or discussed (e.g. "сохрани этот рецепт", "save this recipe"), call this immediately with the content taken from the conversation instead of asking the user to repeat it. ' +
-				'Prefer `extraction` (fully structured) whenever you already have the complete recipe/place/product written out; use `text` only for raw, not-yet-structured input. After saving, `kb_search`/`kb_get` will find the new item.',
+				'Prefer `extraction` (fully structured) whenever you already have the complete recipe/place/product written out; use `text` only for raw, not-yet-structured input. After saving, `kb_search`/`kb_search_knowledge`/`kb_get` will find the new item.',
 			inputSchema: addRecipeInputSchema,
 			outputSchema: addRecipeOutputSchema,
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, title: 'Save item (no video)' },
@@ -413,17 +494,23 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 				};
 			}
 			try {
+				const space = args.space ?? DEFAULT_SPACE;
 				const result = await client.addManual({
 					extraction: args.extraction,
 					text: args.text,
 					note: args.note,
+					space,
 					origin: 'mcp',
 				});
 				const fullUrl = publicItemUrl(result.id);
 				const title = args.extraction?.title ?? (args.text ? args.text.slice(0, 60) : 'item');
 				return {
 					content: [{ type: 'text', text: `Saved: ${title} → ${fullUrl ?? result.id}` }],
-					structuredContent: { id: result.id, status: result.status, ...(fullUrl ? { url: fullUrl } : {}) },
+					// `POST /api/v1/items/manual` doesn't echo `space` back (see
+					// `client.ts`'s `addManual` doc comment / `../../inst/docs/API.md`)
+					// -- it's always exactly what we requested (no dedupe/overwrite
+					// path for manual items), so echo the resolved input value.
+					structuredContent: { id: result.id, status: result.status, space, ...(fullUrl ? { url: fullUrl } : {}) },
 				};
 			} catch (err) {
 				return kbErrorResult(err);

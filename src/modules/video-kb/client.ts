@@ -1,11 +1,20 @@
 import type { Extraction } from '@inst/schema';
 import { env } from '../../env';
 
+/**
+ * Routing bucket every item belongs to (`inst`'s `ItemSpace`, see
+ * `../../inst/docs/API.md`) -- independent of `type` (recipe/travel/
+ * purchase/other, filled in by `analyze`). `recipes` and `travel` are
+ * domain-specific; `kb` is the catch-all general knowledge base.
+ */
+export type ItemSpace = 'recipes' | 'travel' | 'kb';
+
 /** Summary shape shared by `/items/search` and `/items/recent`, per `../../inst/docs/API.md`. */
 export interface KbItemSummary {
 	id: string;
 	/** `null` before `analyze` has run (see `apps/kb`'s `ItemSummary`). */
 	type: string | null;
+	space: ItemSpace;
 	title: string;
 	summary: string;
 	tags: string[];
@@ -154,6 +163,7 @@ export class KbClient {
 	search(params: {
 		q?: string;
 		type?: string;
+		space?: ItemSpace;
 		tags?: string[];
 		ingredients_include?: string[];
 		ingredients_exclude?: string[];
@@ -167,6 +177,7 @@ export class KbClient {
 		const query = new URLSearchParams();
 		if (params.q) query.set('q', params.q);
 		if (params.type) query.set('type', params.type);
+		if (params.space) query.set('space', params.space);
 		if (params.tags?.length) query.set('tags', params.tags.join(','));
 		if (params.ingredients_include?.length) query.set('ingredients_include', params.ingredients_include.join(','));
 		if (params.ingredients_exclude?.length) query.set('ingredients_exclude', params.ingredients_exclude.join(','));
@@ -184,17 +195,18 @@ export class KbClient {
 		return this.request(`/api/v1/items/${encodeURIComponent(id)}${query}`);
 	}
 
-	recent(params: { type?: string; limit?: number }): Promise<{ items: KbItemSummary[] }> {
+	recent(params: { type?: string; space?: ItemSpace; limit?: number }): Promise<{ items: KbItemSummary[] }> {
 		const query = new URLSearchParams();
 		if (params.type) query.set('type', params.type);
+		if (params.space) query.set('space', params.space);
 		if (params.limit !== undefined) query.set('limit', String(params.limit));
 		return this.request(`/api/v1/items/recent?${query.toString()}`);
 	}
 
-	addUrl(url: string, note?: string): Promise<{ id: string; created: boolean; status: string }> {
+	addUrl(url: string, note?: string, space?: ItemSpace): Promise<{ id: string; created: boolean; status: string; space: ItemSpace }> {
 		return this.request('/api/v1/items', {
 			method: 'POST',
-			body: JSON.stringify({ url, note }),
+			body: JSON.stringify({ url, note, space }),
 		});
 	}
 
@@ -203,6 +215,7 @@ export class KbClient {
 		text?: string;
 		title?: string;
 		note?: string;
+		space?: ItemSpace;
 		origin: 'mcp' | 'web';
 		client?: string;
 	}): Promise<{ id: string; status: string; url: string }> {

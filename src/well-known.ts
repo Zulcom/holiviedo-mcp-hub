@@ -62,7 +62,7 @@ export async function wellKnownResponse(request: Request): Promise<Response | un
 	return oauthMetadataResponse(effectiveRequest, {
 		oauthMetadata,
 		resourceServerUrl: new URL(MCP_RESOURCE_URL),
-		resourceName: 'personal-hub video-kb',
+		resourceName: 'Holiviedo',
 		dangerouslyAllowInsecureIssuerUrl: isLoopbackDev,
 	});
 }

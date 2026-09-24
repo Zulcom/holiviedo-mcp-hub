@@ -16,7 +16,7 @@ export function renderConsentPage(): Response {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Personal Hub — Consent</title>
+<title>Holiviedo — Consent</title>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 420px; margin: 10vh auto; padding: 0 1rem; color: #1a1a1a; }
   h1 { font-size: 1.25rem; }

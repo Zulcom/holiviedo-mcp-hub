@@ -46,6 +46,7 @@ const RECIPE_EXTRACTION: Extraction = {
 const SAMPLE_SUMMARY: KbItemSummary = {
 	id: 'item1',
 	type: 'recipe',
+	space: 'recipes',
 	title: 'Garlic Chicken',
 	summary: 'Quick weeknight chicken.',
 	tags: ['chicken', 'dinner'],
@@ -85,7 +86,7 @@ function buildMockClient(): KbClient {
 		search: async () => ({ items: [SAMPLE_SUMMARY], total: 1 }),
 		getItem: async () => SAMPLE_DETAIL,
 		recent: async () => ({ items: [SAMPLE_SUMMARY] }),
-		addUrl: async () => ({ id: 'item1', created: true, status: 'new' }),
+		addUrl: async () => ({ id: 'item1', created: true, status: 'new', space: 'recipes' }),
 		addManual: async () => ({ id: 'item1', status: 'analyzed', url: '/items/item1' }),
 		patchExtraction: async () => ({ extraction: RECIPE_EXTRACTION, version: 2 }),
 		reanalyze: async () => ({ queued: true }),
@@ -96,6 +97,7 @@ function buildMockClient(): KbClient {
 
 const TOOL_ARGS: Record<(typeof TOOL_NAMES)[number], Record<string, unknown>> = {
 	kb_search: { query: 'chicken' },
+	kb_search_knowledge: { query: 'wine glass size' },
 	kb_get: { id: 'item1' },
 	kb_list_recent: {},
 	kb_add_url: { url: 'https://www.instagram.com/reel/abc/' },
@@ -127,5 +129,102 @@ describe('every video-kb tool result validates against its own outputSchema', ()
 		const result = await tool.handler({ extraction: RECIPE_EXTRACTION, text: 'also text' }, {});
 		expect(result.isError).toBe(true);
 		expect(result.structuredContent).toBeUndefined();
+	});
+});
+
+/**
+ * Space defaulting/passthrough is applied by the tool handlers themselves
+ * (before calling `KbClient`), not by `KbClient` -- these tests build a
+ * fresh mock client per case that records exactly what each handler passed
+ * downstream, distinct from `buildMockClient()`'s fixed-response mock above.
+ */
+describe('space param defaulting and passthrough', () => {
+	function buildCapturingClient() {
+		const calls: { search?: unknown; recent?: unknown; addUrl?: unknown[]; addManual?: unknown } = {};
+		const client = {
+			search: async (params: unknown) => {
+				calls.search = params;
+				return { items: [SAMPLE_SUMMARY], total: 1 };
+			},
+			recent: async (params: unknown) => {
+				calls.recent = params;
+				return { items: [SAMPLE_SUMMARY] };
+			},
+			addUrl: async (url: string, note?: string, space?: string) => {
+				calls.addUrl = [url, note, space];
+				return { id: 'item1', created: true, status: 'new', space: space ?? 'recipes' };
+			},
+			addManual: async (params: unknown) => {
+				calls.addManual = params;
+				return { id: 'item1', status: 'analyzed', url: '/items/item1' };
+			},
+		} as unknown as KbClient;
+		return { client, calls };
+	}
+
+	test('kb_search has no space default (searches all spaces) when omitted, and passes through an explicit space', async () => {
+		const { client, calls } = buildCapturingClient();
+		const server = new McpServer({ name: 'test', version: '0.0.0' });
+		registerVideoKbTools(server, client);
+
+		await getRegisteredTool(server, 'kb_search').handler({ query: 'x' }, {});
+		expect((calls.search as { space?: string }).space).toBeUndefined();
+
+		await getRegisteredTool(server, 'kb_search').handler({ query: 'x', space: 'travel' }, {});
+		expect((calls.search as { space?: string }).space).toBe('travel');
+	});
+
+	test('kb_search_knowledge restricts to space="kb" by default and lifts the restriction with include_all_spaces', async () => {
+		const { client, calls } = buildCapturingClient();
+		const server = new McpServer({ name: 'test', version: '0.0.0' });
+		registerVideoKbTools(server, client);
+
+		await getRegisteredTool(server, 'kb_search_knowledge').handler({ query: 'x' }, {});
+		expect((calls.search as { space?: string }).space).toBe('kb');
+
+		await getRegisteredTool(server, 'kb_search_knowledge').handler({ query: 'x', include_all_spaces: true }, {});
+		expect((calls.search as { space?: string }).space).toBeUndefined();
+	});
+
+	test('kb_list_recent has no space default (lists all spaces) when omitted, and passes through an explicit space', async () => {
+		const { client, calls } = buildCapturingClient();
+		const server = new McpServer({ name: 'test', version: '0.0.0' });
+		registerVideoKbTools(server, client);
+
+		await getRegisteredTool(server, 'kb_list_recent').handler({}, {});
+		expect((calls.recent as { space?: string }).space).toBeUndefined();
+
+		await getRegisteredTool(server, 'kb_list_recent').handler({ space: 'travel' }, {});
+		expect((calls.recent as { space?: string }).space).toBe('travel');
+	});
+
+	test('kb_add_url defaults space to "kb" and forwards it to KbClient.addUrl', async () => {
+		const { client, calls } = buildCapturingClient();
+		const server = new McpServer({ name: 'test', version: '0.0.0' });
+		registerVideoKbTools(server, client);
+
+		const result = await getRegisteredTool(server, 'kb_add_url').handler({ url: 'https://instagram.com/reel/x' }, {});
+		expect(calls.addUrl?.[2]).toBe('kb');
+		expect((result.structuredContent as { space?: string })?.space).toBe('kb');
+	});
+
+	test('kb_add_url passes through an explicit space instead of the "kb" default', async () => {
+		const { client, calls } = buildCapturingClient();
+		const server = new McpServer({ name: 'test', version: '0.0.0' });
+		registerVideoKbTools(server, client);
+
+		const result = await getRegisteredTool(server, 'kb_add_url').handler({ url: 'https://instagram.com/reel/x', space: 'recipes' }, {});
+		expect(calls.addUrl?.[2]).toBe('recipes');
+		expect((result.structuredContent as { space?: string })?.space).toBe('recipes');
+	});
+
+	test('kb_add_recipe defaults space to "recipes", forwards it to KbClient.addManual, and echoes it back', async () => {
+		const { client, calls } = buildCapturingClient();
+		const server = new McpServer({ name: 'test', version: '0.0.0' });
+		registerVideoKbTools(server, client);
+
+		const result = await getRegisteredTool(server, 'kb_add_recipe').handler({ text: 'a note', space: 'kb' }, {});
+		expect((calls.addManual as { space?: string }).space).toBe('kb');
+		expect((result.structuredContent as { space?: string })?.space).toBe('kb');
 	});
 });
