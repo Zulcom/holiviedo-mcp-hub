@@ -53,13 +53,17 @@ ARG GIT_SHA=unknown
 ARG BUILD_DATE=unknown
 ENV APP_VERSION=$GIT_SHA
 ENV BUILD_DATE=$BUILD_DATE
-COPY --from=deps /app/inst/packages/schema /app/inst/packages/schema
-COPY --from=deps /app/mcp-hub/node_modules ./node_modules
-COPY . ./
+# `--chown` on each COPY, not a separate `RUN chown -R` over the whole tree --
+# the latter rewrites every already-copied file's metadata as new layer
+# content on overlay2, which was silently doubling this image's size (roughly
+# +176MB, one extra full copy of node_modules + app code) for zero benefit.
+COPY --from=deps --chown=bun:bun /app/inst/packages/schema /app/inst/packages/schema
+COPY --from=deps --chown=bun:bun /app/mcp-hub/node_modules ./node_modules
+COPY --chown=bun:bun . ./
 # `oven/bun` ships a non-root `bun` user (uid/gid 1000). DATA_DIR (the
 # better-auth sqlite db) is a bind-mounted volume in docker-compose.yml, so
 # it must be owned/writable by that user on the host too -- see README.md.
-RUN mkdir -p /app/mcp-hub/data && chown -R bun:bun /app/mcp-hub
+RUN mkdir -p /app/mcp-hub/data && chown bun:bun /app/mcp-hub/data
 USER bun
 
 ENV HOST=0.0.0.0
