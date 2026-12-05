@@ -6,3 +6,4 @@ data-e2e
 .env.*
 !.env.example
 *.log
+.claude
