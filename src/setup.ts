@@ -72,11 +72,8 @@ export function releaseSetupSlot(database: Database = db): void {
 }
 
 /**
- * `POST /api/setup` — creates the first (and only) user. Public sign-up is
- * disabled (`disableSignUp` in `./auth`, which also blocks `signUpEmail`), so
- * this route writes the user through better-auth's internal adapter; it 403s
- * once the setup slot is claimed (a user exists, or another request is/was
- * mid-setup).
+ * `POST /api/setup` — creates the first (and only) user via the internal adapter (public sign-up
+ * is disabled); 403s once the setup slot is claimed.
  *
  * Body is optional -- falls back to `HUB_ADMIN_EMAIL`/`HUB_ADMIN_PASSWORD`
  * so the operator can bootstrap with `curl -X POST .../api/setup` and no

@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// Child process + throwaway DATA_DIR: src/env.ts freezes DATA_DIR at first import.
 describe('public sign-up is closed, first-run setup still works', () => {
 	let dataDir: string;
 	let proc: ReturnType<typeof Bun.spawn>;

@@ -4,7 +4,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// Child processes + throwaway DATA_DIR: src/env.ts freezes DATA_DIR at first import.
 describe('scripts/user.ts', () => {
 	let dataDir: string;
 

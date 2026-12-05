@@ -85,10 +85,8 @@ export const fetchClientMetadataResource: ClientMetadataResourceFetch = async (i
 			headers: init?.headers,
 		});
 
-		// 304 Not Modified is not a redirect: `@better-auth/cimd` revalidates its
-		// cached metadata with If-None-Match/If-Modified-Since and expects a 304
-		// back. Treating it as a redirect made every re-auth after the first
-		// fail with `invalid_client`. A null-body status can't carry a body.
+		// 304 is not a redirect: @better-auth/cimd revalidates cached metadata and expects a
+		// 304 back. A null-body status cannot carry a body.
 		if (response.status === 304) {
 			await response.body?.cancel();
 			return new Response(null, { status: 304, headers: response.headers });
