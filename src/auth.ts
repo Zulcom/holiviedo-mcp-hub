@@ -47,6 +47,7 @@ export const auth = betterAuth({
 	secret: env.BETTER_AUTH_SECRET,
 	emailAndPassword: {
 		enabled: true,
+		disableSignUp: true,
 	},
 	plugins,
 });

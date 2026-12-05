@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite';
+import { z } from 'zod';
 import { auth, db } from './auth';
 import { env } from './env';
 
@@ -61,7 +62,23 @@ export function claimSetupSlot(database: Database = db): boolean {
 	}
 }
 
-/** Releases a claimed slot after `signUpEmail` failed, so a retry with a fixed body isn't locked out forever. */
+async function createFirstUser({ name, email, password }: { name: string; email: string; password: string }): Promise<void> {
+	if (!z.email().safeParse(email).success) throw new Error('Invalid email');
+	const ctx = await auth.$context;
+	const { minPasswordLength, maxPasswordLength } = ctx.password.config;
+	if (password.length < minPasswordLength) throw new Error('Password too short');
+	if (password.length > maxPasswordLength) throw new Error('Password too long');
+	const hash = await ctx.password.hash(password);
+	const user = await ctx.internalAdapter.createUser({ email, name, emailVerified: true }, { method: 'email-password' });
+	try {
+		await ctx.internalAdapter.linkAccount({ userId: user.id, providerId: 'credential', accountId: user.id, password: hash });
+	} catch (err) {
+		await ctx.internalAdapter.deleteUser(user.id);
+		throw err;
+	}
+}
+
+/** Releases a claimed slot after user creation failed, so a retry with a fixed body isn't locked out forever. */
 export function releaseSetupSlot(database: Database = db): void {
 	try {
 		database.query("DELETE FROM hub_meta WHERE key = 'setup_done'").run();
@@ -71,11 +88,11 @@ export function releaseSetupSlot(database: Database = db): void {
 }
 
 /**
- * `POST /api/setup` — creates the first (and only) user. better-auth's
- * `emailAndPassword` has no built-in "disable sign-up" switch, so this route
- * is the only way in: it 403s once the setup slot is claimed (a user exists,
- * or another request is/was mid-setup), and nothing else in this app ever
- * calls `signUpEmail`.
+ * `POST /api/setup` — creates the first (and only) user. Public sign-up is
+ * disabled (`disableSignUp` in `./auth`, which also blocks `signUpEmail`), so
+ * this route writes the user through better-auth's internal adapter; it 403s
+ * once the setup slot is claimed (a user exists, or another request is/was
+ * mid-setup).
  *
  * Body is optional -- falls back to `HUB_ADMIN_EMAIL`/`HUB_ADMIN_PASSWORD`
  * so the operator can bootstrap with `curl -X POST .../api/setup` and no
@@ -113,7 +130,7 @@ export async function handleSetup(request: Request): Promise<Response> {
 	}
 
 	try {
-		await auth.api.signUpEmail({ body: { name, email, password } });
+		await createFirstUser({ name, email, password });
 	} catch (err) {
 		releaseSetupSlot();
 		const message = err instanceof Error ? err.message : String(err);

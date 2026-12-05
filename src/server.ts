@@ -32,6 +32,16 @@ app.get('/.well-known/oauth-protected-resource/mcp', async (c) => {
 
 // better-auth's own routes: sign-in/sign-up, OAuth authorize/token/register/
 // consent/jwks, etc. -- all under AUTH_BASE_PATH ("/api/auth").
+app.use('/api/auth/*', async (c, next) => {
+	let path = c.req.path;
+	try {
+		path = decodeURIComponent(path);
+	} catch {
+		return c.notFound();
+	}
+	if (/\/sign-up(\/|$)/i.test(path)) return c.notFound();
+	return next();
+});
 app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw));
 
 app.post('/api/setup', (c) => handleSetup(c.req.raw));
