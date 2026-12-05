@@ -138,6 +138,8 @@ export function describeItemDetail(item: KbItemDetail, pageUrl: string | undefin
 // `poster_url` from the enrichment helpers above.
 // ---------------------------------------------------------------------------
 
+const actorRefOutputSchema = z.object({ id: z.string(), name: z.string() }).nullable().optional();
+
 const recipeRecapOutputSchema = z.object({
 	total_time_min: z.number().nullable(),
 	servings: z.number().nullable(),
@@ -163,6 +165,7 @@ export const itemSummaryOutputSchema = z.object({
 	score: z.number().optional(),
 	cook_count: z.number(),
 	last_cooked_at: z.number().nullable(),
+	added_by: actorRefOutputSchema,
 });
 
 export const searchOutputSchema = z.object({
@@ -201,6 +204,7 @@ export const itemDetailOutputSchema = z.object({
 	extraction: Extraction.nullable(),
 	cook_count: z.number(),
 	last_cooked_at: z.number().nullable(),
+	added_by: actorRefOutputSchema,
 	transcript: transcriptOutputSchema.optional(),
 	frames: z.array(z.object({ t_ms: z.number(), is_primary: z.boolean() })),
 	versions: z.array(
@@ -245,6 +249,7 @@ export const logCookOutputSchema = z.object({
 	notes: z.string().nullable(),
 	rating: z.number().nullable(),
 	created_at: z.number(),
+	cooked_by: actorRefOutputSchema,
 });
 
 // ---------------------------------------------------------------------------
@@ -265,6 +270,7 @@ export const searchInputSchema = z.object({
 	max_time_min: z.number().optional().describe('Recipe-only: maximum total_time_min.'),
 	lang: z.enum(['ru', 'en', 'es', 'other']).optional().describe('Restrict to items in this original language.'),
 	cooked: z.boolean().optional().describe('Restrict to items that have (true) or have not (false) been logged as cooked via kb_log_cook.'),
+	mine: z.boolean().optional().describe('Only items added by the current user.'),
 	limit: z.number().int().min(1).max(100).optional().describe('Max results (default 24).'),
 	semantic_ratio: z.number().min(0).max(1).optional().describe('Weight of the semantic/embedding leg of hybrid search vs. BM25 (0=BM25 only, 1=semantic only); only effective if a Meili embedder is configured.'),
 });
@@ -277,6 +283,7 @@ export const getInputSchema = z.object({
 export const recentInputSchema = z.object({
 	space: spaceSchema.optional().describe('Restrict to one space: "recipes", "travel", or "kb" (general notes). Omit to browse every space.'),
 	type: z.enum(['recipe', 'travel', 'purchase', 'other']).optional(),
+	mine: z.boolean().optional().describe('Only items added by the current user.'),
 	limit: z.number().int().min(1).max(200).optional().describe('Default 30.'),
 });
 
@@ -342,20 +349,29 @@ export const TOOL_NAMES = [
 	'kb_log_cook',
 ] as const;
 
-export function registerVideoKbTools(server: McpServer, client: KbClient): void {
+export function registerVideoKbTools(server: McpServer, client: KbClient, opts: { actorId?: string } = {}): void {
+	const mineFilter = (mine: boolean | undefined): { added_by?: string } | undefined => {
+		if (!mine) return {};
+		return opts.actorId ? { added_by: opts.actorId } : undefined;
+	};
+	const noActorResult: CallToolResult = { isError: true, content: [{ type: 'text', text: '`mine` needs an authenticated user.' }] };
+
 	server.registerTool(
 		'kb_search',
 		{
 			title: 'Search recipes or travel places',
 			description:
-				'Search saved Instagram/TikTok items across the "recipes" and "travel" spaces by free-text query and filters (pass `space` to restrict to just one). Use this before answering questions like "what should I cook" or "where should I go" so answers are grounded in the saved items, and always cite source_url when referencing a result. For anything that is not a recipe or a travel place (general facts, tips, products, notes), use kb_search_knowledge instead.',
+				'Search saved Instagram/TikTok items across the "recipes" and "travel" spaces by free-text query and filters (pass `space` to restrict to just one; `mine:true` limits it to items the current user added). Use this before answering questions like "what should I cook" or "where should I go" so answers are grounded in the saved items, and always cite source_url when referencing a result. For anything that is not a recipe or a travel place (general facts, tips, products, notes), use kb_search_knowledge instead.',
 			inputSchema: searchInputSchema,
 			outputSchema: searchOutputSchema,
 			annotations: { readOnlyHint: true, title: 'Search knowledge base' },
 		},
 		async (args) => {
 			try {
-				const result = await client.search({ q: args.query, ...args });
+				const { mine, ...rest } = args;
+				const filter = mineFilter(mine);
+				if (!filter) return noActorResult;
+				const result = await client.search({ q: args.query, ...rest, ...filter });
 				const items = result.items.map(enrichSummary);
 				return {
 					content: [{ type: 'text', text: renderSearchText(result.items, result.total) }],
@@ -426,14 +442,17 @@ export function registerVideoKbTools(server: McpServer, client: KbClient): void 
 		'kb_list_recent',
 		{
 			title: 'List recently added items',
-			description: 'List the most recently added knowledge base items, newest first, across every space unless `space` restricts it to one ("recipes", "travel", or "kb"). Use to browse what was saved lately.',
+			description: 'List the most recently added knowledge base items, newest first, across every space unless `space` restricts it to one ("recipes", "travel", or "kb"); `mine:true` limits it to items the current user added. Use to browse what was saved lately.',
 			inputSchema: recentInputSchema,
 			outputSchema: recentOutputSchema,
 			annotations: { readOnlyHint: true, title: 'Recent items' },
 		},
 		async (args) => {
 			try {
-				const result = await client.recent(args);
+				const { mine, ...rest } = args;
+				const filter = mineFilter(mine);
+				if (!filter) return noActorResult;
+				const result = await client.recent({ ...rest, ...filter });
 				const items = result.items.map(enrichSummary);
 				return {
 					content: [{ type: 'text', text: renderSearchText(result.items, result.items.length) }],

@@ -9,6 +9,19 @@ import { env } from '../../env';
  */
 export type ItemSpace = 'recipes' | 'travel' | 'kb';
 
+export interface KbActorRef {
+	id: string;
+	name: string;
+}
+
+/** Hub user on whose behalf a request is made; sent as `X-Actor-Id`/`X-Actor-Name`. */
+export interface KbActor {
+	id: string;
+	name?: string;
+}
+
+export type KbActorSource = KbActor | (() => Promise<KbActor | undefined>);
+
 /** Summary shape shared by `/items/search` and `/items/recent`, per `../../inst/docs/API.md`. */
 export interface KbItemSummary {
 	id: string;
@@ -36,6 +49,7 @@ export interface KbItemSummary {
 	cook_count: number;
 	/** `cooked_at` of the most recent cook log entry, or `null` if never cooked. */
 	last_cooked_at: number | null;
+	added_by?: KbActorRef | null;
 }
 
 export interface KbSearchResult {
@@ -69,6 +83,7 @@ export interface KbItemDetail {
 	extraction: Extraction | null;
 	cook_count: number;
 	last_cooked_at: number | null;
+	added_by?: KbActorRef | null;
 	transcript?: {
 		provider: string;
 		lang: string | null;
@@ -85,6 +100,7 @@ export interface KbCookLogEntry {
 	notes: string | null;
 	rating: number | null;
 	created_at: number;
+	cooked_by?: KbActorRef | null;
 }
 
 export interface KbApiError {
@@ -116,6 +132,7 @@ export interface KbClientOptions {
 	fetchImpl?: typeof fetch;
 	/** Per-request timeout in ms; defaults to `env.KB_TIMEOUT_MS` (itself `KB_TIMEOUT_MS` env var or 10000). */
 	timeoutMs?: number;
+	actor?: KbActorSource;
 }
 
 /** Thin typed client for the `inst` app's internal `/api/v1/*` (see `../../inst/docs/API.md`). */
@@ -124,21 +141,38 @@ export class KbClient {
 	private readonly token: string;
 	private readonly fetchImpl: typeof fetch;
 	private readonly timeoutMs: number;
+	private readonly actor?: KbActorSource;
 
-	constructor(options: KbClientOptions) {
+	constructor(private readonly options: KbClientOptions) {
 		this.baseUrl = options.baseUrl.replace(/\/+$/, '');
 		this.token = options.token;
 		this.fetchImpl = options.fetchImpl ?? fetch;
 		this.timeoutMs = options.timeoutMs ?? env.KB_TIMEOUT_MS;
+		this.actor = options.actor;
+	}
+
+	withActor(actor: KbActorSource | undefined): KbClient {
+		return new KbClient({ ...this.options, actor });
+	}
+
+	private async actorHeaders(): Promise<Record<string, string>> {
+		const actor = typeof this.actor === 'function' ? await this.actor() : this.actor;
+		if (!actor?.id) return {};
+		return {
+			'X-Actor-Id': actor.id,
+			...(actor.name ? { 'X-Actor-Name': encodeURIComponent(actor.name) } : {}),
+		};
 	}
 
 	private async request<T>(path: string, init?: RequestInit): Promise<T> {
 		let res: Response;
+		const actorHeaders = await this.actorHeaders();
 		try {
 			res = await this.fetchImpl(`${this.baseUrl}${path}`, {
 				...init,
 				signal: AbortSignal.timeout(this.timeoutMs),
 				headers: {
+					...actorHeaders,
 					Authorization: `Bearer ${this.token}`,
 					...(init?.body ? { 'Content-Type': 'application/json' } : {}),
 					...init?.headers,
@@ -170,6 +204,7 @@ export class KbClient {
 		max_time_min?: number;
 		lang?: string;
 		cooked?: boolean;
+		added_by?: string;
 		limit?: number;
 		offset?: number;
 		semantic_ratio?: number;
@@ -184,6 +219,7 @@ export class KbClient {
 		if (params.max_time_min !== undefined) query.set('max_time_min', String(params.max_time_min));
 		if (params.lang) query.set('lang', params.lang);
 		if (params.cooked !== undefined) query.set('cooked', String(params.cooked));
+		if (params.added_by) query.set('added_by', params.added_by);
 		if (params.limit !== undefined) query.set('limit', String(params.limit));
 		if (params.offset !== undefined) query.set('offset', String(params.offset));
 		if (params.semantic_ratio !== undefined) query.set('semantic_ratio', String(params.semantic_ratio));
@@ -195,10 +231,11 @@ export class KbClient {
 		return this.request(`/api/v1/items/${encodeURIComponent(id)}${query}`);
 	}
 
-	recent(params: { type?: string; space?: ItemSpace; limit?: number }): Promise<{ items: KbItemSummary[] }> {
+	recent(params: { type?: string; space?: ItemSpace; added_by?: string; limit?: number }): Promise<{ items: KbItemSummary[] }> {
 		const query = new URLSearchParams();
 		if (params.type) query.set('type', params.type);
 		if (params.space) query.set('space', params.space);
+		if (params.added_by) query.set('added_by', params.added_by);
 		if (params.limit !== undefined) query.set('limit', String(params.limit));
 		return this.request(`/api/v1/items/recent?${query.toString()}`);
 	}

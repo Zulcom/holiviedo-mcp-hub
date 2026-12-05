@@ -107,6 +107,21 @@ const TOOL_ARGS: Record<(typeof TOOL_NAMES)[number], Record<string, unknown>> = 
 	kb_log_cook: { id: 'item1', rating: 5, notes: 'more garlic' },
 };
 
+describe('attribution fields from the kb pass through the output schemas', () => {
+	test('added_by/cooked_by are accepted when present, null, or absent', () => {
+		const server = new McpServer({ name: 'test', version: '0.0.0' });
+		registerVideoKbTools(server, buildMockClient());
+		const search = getRegisteredTool(server, 'kb_search').outputSchema!;
+		const cook = getRegisteredTool(server, 'kb_log_cook').outputSchema!;
+		const by = { id: 'u1', name: 'Анна' };
+		expect(() => search.parse({ items: [{ ...SAMPLE_SUMMARY, added_by: by }, { ...SAMPLE_SUMMARY, added_by: null }, SAMPLE_SUMMARY], total: 3 })).not.toThrow();
+		const entry = { id: 'log1', cooked_at: 1, notes: null, rating: null, created_at: 1 };
+		expect(() => cook.parse({ ...entry, cooked_by: by })).not.toThrow();
+		expect(() => cook.parse({ ...entry, cooked_by: null })).not.toThrow();
+		expect(() => search.parse({ items: [{ ...SAMPLE_SUMMARY, added_by: { id: 1 } }], total: 1 })).toThrow();
+	});
+});
+
 describe('every video-kb tool result validates against its own outputSchema', () => {
 	const server = new McpServer({ name: 'test', version: '0.0.0' });
 	registerVideoKbTools(server, buildMockClient());
