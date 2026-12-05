@@ -52,11 +52,11 @@ describe('deep health', () => {
 		expect(Number.isNaN(Date.parse(json.checked_at))).toBe(false);
 	});
 
-	test('the checks go through recent(3), getItem(first id) and search(title prefix)', async () => {
+	test('the checks go through recent(recipe, 3), getItem(first id) and search(title prefix)', async () => {
 		const { calls, client } = fakeClient();
 		await createDeepHealth({ client, version: 'v1' })();
 		expect(calls.map((c) => c.method)).toEqual(['recent', 'getItem', 'search']);
-		expect(calls[0]!.args[0]).toEqual({ limit: 3 });
+		expect(calls[0]!.args[0]).toEqual({ type: 'recipe', limit: 3 });
 		expect(calls[1]!.args[0]).toBe(ID);
 		expect((calls[2]!.args[0] as { q: string }).q).toBe(TITLE.slice(0, 40));
 	});

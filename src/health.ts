@@ -70,7 +70,7 @@ async function runChecks(options: DeepHealthOptions, checkedAt: string): Promise
 		const recent = await timed(
 			'recent',
 			timeoutMs,
-			() => client.recent({ limit: 3 }),
+			() => client.recent({ type: 'recipe', limit: 3 }),
 			(res) => {
 				const items = res?.items;
 				const first = items?.[0];
