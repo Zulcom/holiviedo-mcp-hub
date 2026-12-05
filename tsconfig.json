@@ -16,5 +16,5 @@
     "verbatimModuleSyntax": false,
     "noEmit": true
   },
-  "include": ["src", "hub.config.ts", "tests"]
+  "include": ["src", "scripts", "hub.config.ts", "tests"]
 }

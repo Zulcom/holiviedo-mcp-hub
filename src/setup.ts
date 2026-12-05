@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
-import { z } from 'zod';
-import { auth, db } from './auth';
+import { db } from './auth';
 import { env } from './env';
+import { createUser } from './users';
 
 interface SetupBody {
 	email?: string;
@@ -62,22 +62,6 @@ export function claimSetupSlot(database: Database = db): boolean {
 	}
 }
 
-async function createFirstUser({ name, email, password }: { name: string; email: string; password: string }): Promise<void> {
-	if (!z.email().safeParse(email).success) throw new Error('Invalid email');
-	const ctx = await auth.$context;
-	const { minPasswordLength, maxPasswordLength } = ctx.password.config;
-	if (password.length < minPasswordLength) throw new Error('Password too short');
-	if (password.length > maxPasswordLength) throw new Error('Password too long');
-	const hash = await ctx.password.hash(password);
-	const user = await ctx.internalAdapter.createUser({ email, name, emailVerified: true }, { method: 'email-password' });
-	try {
-		await ctx.internalAdapter.linkAccount({ userId: user.id, providerId: 'credential', accountId: user.id, password: hash });
-	} catch (err) {
-		await ctx.internalAdapter.deleteUser(user.id);
-		throw err;
-	}
-}
-
 /** Releases a claimed slot after user creation failed, so a retry with a fixed body isn't locked out forever. */
 export function releaseSetupSlot(database: Database = db): void {
 	try {
@@ -130,7 +114,7 @@ export async function handleSetup(request: Request): Promise<Response> {
 	}
 
 	try {
-		await createFirstUser({ name, email, password });
+		await createUser({ name, email, password });
 	} catch (err) {
 		releaseSetupSlot();
 		const message = err instanceof Error ? err.message : String(err);
