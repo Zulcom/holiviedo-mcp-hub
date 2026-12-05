@@ -8,6 +8,8 @@ import { buildMcpServer } from './modules';
 import { renderLoginPage } from './pages/login';
 import { renderConsentPage } from './pages/consent';
 import { handleSetup } from './setup';
+import { createDefaultKbClient } from './modules/video-kb/client';
+import { createDeepHealth, deepHealthResponse, DEEP_HEALTH_PATH } from './health';
 
 const app = createMcpHonoApp({
 	host: env.HOST,
@@ -53,6 +55,9 @@ const APP_VERSION = process.env.APP_VERSION ?? 'dev';
 const BUILD_DATE = process.env.BUILD_DATE ?? 'unknown';
 
 app.get('/health', (c) => c.json({ ok: true, version: APP_VERSION, buildDate: BUILD_DATE }));
+
+const deepHealth = createDeepHealth({ client: createDefaultKbClient(5000), version: APP_VERSION });
+app.get(DEEP_HEALTH_PATH, () => deepHealthResponse(deepHealth));
 
 const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(new URL(MCP_RESOURCE_URL));
 

@@ -97,6 +97,17 @@ Set `BASE_URL=https://<node>.<tailnet>.ts.net` in `.env` *before* starting
 the server -- it's baked into the OAuth issuer/resource identifiers at
 startup (changing it later invalidates already-issued tokens/PRM caches).
 
+## External monitoring
+
+`GET https://casaos-1-1.tail1af1d.ts.net/.well-known/holiviedo-health` reads
+the knowledge base through the same client the MCP tools use (`recent`, then
+`get` of the first item, then `search` by its title; 5 s timeout each) and
+returns 200 with `"ok":true`, or 503 with `"ok":false` and a short error code.
+It never returns item content, and the result is cached for 30 s.
+
+UptimeRobot: HTTP(s) Keyword monitor, keyword `"ok":true`, alert when the
+keyword does NOT exist, interval 5 min, timeout 30 s.
+
 ## Adding a module
 
 1. Create `src/modules/<name>/index.ts` exporting a `HubModule` (see

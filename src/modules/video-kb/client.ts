@@ -285,6 +285,6 @@ export class KbClient {
 	}
 }
 
-export function createDefaultKbClient(): KbClient {
-	return new KbClient({ baseUrl: env.KB_URL, token: env.KB_INTERNAL_TOKEN });
+export function createDefaultKbClient(timeoutMs?: number): KbClient {
+	return new KbClient({ baseUrl: env.KB_URL, token: env.KB_INTERNAL_TOKEN, timeoutMs });
 }
